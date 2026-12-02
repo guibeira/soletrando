@@ -2,6 +2,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{self, NonNull};
 
 use anyhow::{Context, Result, bail, ensure};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
@@ -37,6 +38,30 @@ unsafe extern "C" {
     ) -> *mut c_void;
     pub(super) fn soletrando_tray_status(handle: *mut c_void, status: u8);
     pub(super) fn soletrando_tray_stop(handle: *mut c_void);
+    fn soletrando_show_indicator(view: *mut c_void);
+    fn soletrando_restore_window(view: *mut c_void);
+}
+
+fn appkit_view(window: &gpui::Window) -> Option<NonNull<c_void>> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::AppKit(handle) => Some(handle.ns_view),
+        _ => None,
+    }
+}
+
+pub(crate) fn show_indicator(window: &gpui::Window) {
+    if let Some(view) = appkit_view(window) {
+        // SAFETY: The GPUI window owns its native view for this synchronous main-thread call.
+        unsafe { soletrando_show_indicator(view.as_ptr()) };
+    }
+}
+
+pub(crate) fn restore_window(window: &gpui::Window) {
+    if let Some(view) = appkit_view(window) {
+        // SAFETY: The GPUI window owns its native view for this synchronous main-thread call.
+        unsafe { soletrando_restore_window(view.as_ptr()) };
+    }
+    window.activate_window();
 }
 
 // The bridge gives ownership of its malloc-allocated strings to Rust.

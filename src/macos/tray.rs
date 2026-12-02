@@ -54,7 +54,7 @@ pub(crate) fn register(_runtime: &Handle, window: AnyWindowHandle, cx: &mut App)
                     cx.quit();
                 } else {
                     cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                    let _ = window.update(cx, |_, window, _| crate::macos::restore_window(window));
                 }
             });
         }

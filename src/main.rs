@@ -195,7 +195,7 @@ fn main() {
             .into_iter()
             .find(|window| window.downcast::<Desktop>().is_some())
         {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            let _ = window.update(cx, |_, window, _| macos::restore_window(window));
         }
     });
     app.run(move |cx: &mut App| {

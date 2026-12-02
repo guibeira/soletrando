@@ -387,3 +387,17 @@ void soletrando_tray_stop(void *handle) {
     SoletrandoTray *tray = (__bridge_transfer SoletrandoTray *)handle;
     [NSStatusBar.systemStatusBar removeStatusItem:tray.item];
 }
+
+void soletrando_show_indicator(void *view) {
+    NSWindow *window = ((__bridge NSView *)view).window;
+    window.hidesOnDeactivate = NO;
+    window.ignoresMouseEvents = YES;
+    [window orderFrontRegardless];
+}
+
+void soletrando_restore_window(void *view) {
+    NSWindow *window = ((__bridge NSView *)view).window;
+    if (window.isMiniaturized) {
+        [window deminiaturize:nil];
+    }
+}

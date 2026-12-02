@@ -162,7 +162,9 @@ fn open_window(
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         },
-        |_, cx| {
+        |_window, cx| {
+            #[cfg(target_os = "macos")]
+            crate::macos::show_indicator(_window);
             cx.new(|_| Overlay {
                 indicator: state,
                 started: Instant::now(),

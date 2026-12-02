@@ -24,6 +24,9 @@ uuid = { version = "1", features = ["v4"] }
 [build-dependencies]
 cc = "1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "global_shortcuts"] }
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["x11"] }
