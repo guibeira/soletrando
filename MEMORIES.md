@@ -6,4 +6,4 @@
 - iii 0.27.0 and Voice 0.3.0 are pinned by SHA-256 in `src/engine.rs`. The local listener is loopback-only and runs with the desktop process.
 - The global shortcut supports hold or toggle and uses IBus to insert text at the focused caret on Linux. Remote clients enter an address and port. The engine operator controls access and model selection.
 - A saved preferences file marks onboarding complete. The app opens Desktop Settings immediately and checks the engine in the background. Connection recovery belongs in General.
-- `scripts/package-macos.sh` builds the macOS app bundle with a stable identifier for system permissions. `packaging/macos/Info.plist` contains the microphone permission text.
+- `scripts/package-macos.sh` uses the bundle ID `dev.soletrando.desktop`. Set `SOLETRANDO_CODESIGN_IDENTITY` to a consistent signing identity to retain macOS permissions across updates. Ad hoc builds may need a fresh Accessibility grant. `packaging/macos/Info.plist` contains the microphone permission text.

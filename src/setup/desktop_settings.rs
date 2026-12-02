@@ -729,51 +729,56 @@ impl Setup {
     }
 
     fn text_input_settings(&self, cx: &mut Context<Self>) -> Div {
-        stack()
-            .child(panel().child(labeled(
-                "How text is inserted",
-                "Soletrando types into the focused text field and leaves your clipboard intact.",
-            )))
-            .children({
-                #[cfg(target_os = "macos")]
-                let permissions = Some(panel()
-                    .child(labeled(
-                        "Accessibility",
-                        "Allow Soletrando to type in other apps from System Settings.",
-                    ))
-                    .child(Button::new("accessibility-permission", "Grant access", ButtonStyle::Secondary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let trusted = crate::macos::request_accessibility();
-                            this.error = (!trusted).then(|| "Allow Soletrando in System Settings → Privacy & Security → Accessibility.".into());
-                            cx.notify();
-                        }))));
-                #[cfg(not(target_os = "macos"))]
-                let permissions = None::<Div>;
-                permissions
-            })
-            .child(
-                panel()
-                    .child(labeled(
-                        "Formatting",
-                        "Adjust the text before it is inserted.",
-                    ))
-                    .child(self.setting_switch(
-                        "capitalize-text",
-                        "Capitalize first letter",
-                        "Start the transcription with a capital letter.",
-                        |saved| saved.capitalize_text,
-                        |saved, enabled| saved.capitalize_text = enabled,
-                        cx,
-                    ))
-                    .child(self.setting_switch(
-                        "leading-space",
-                        "Space before text",
-                        "Add a space before inserting the transcription.",
-                        |saved| saved.leading_space,
-                        |saved, enabled| saved.leading_space = enabled,
-                        cx,
-                    )),
-            )
+        let settings = stack().child(panel().child(labeled(
+            "How text is inserted",
+            "Soletrando types into the focused text field and leaves your clipboard intact.",
+        )));
+        #[cfg(target_os = "macos")]
+        let settings = {
+            let allowed = crate::macos::can_post_keys();
+            let detail = if allowed {
+                "Access granted. Soletrando can type in the focused app."
+            } else {
+                crate::macos::KEY_ACCESS_HELP
+            };
+            let access = panel()
+                .child(labeled("Accessibility", detail))
+                .when(!allowed, |card| {
+                    let grant = Button::new(
+                        "accessibility-permission",
+                        "Grant access",
+                        ButtonStyle::Secondary,
+                    );
+                    card.child(grant.on_click(cx.listener(|_, _, _, cx| {
+                        crate::macos::request_key_access();
+                        cx.notify();
+                    })))
+                });
+            settings.child(access)
+        };
+        settings.child(
+            panel()
+                .child(labeled(
+                    "Formatting",
+                    "Adjust the text before it is inserted.",
+                ))
+                .child(self.setting_switch(
+                    "capitalize-text",
+                    "Capitalize first letter",
+                    "Start the transcription with a capital letter.",
+                    |saved| saved.capitalize_text,
+                    |saved, enabled| saved.capitalize_text = enabled,
+                    cx,
+                ))
+                .child(self.setting_switch(
+                    "leading-space",
+                    "Space before text",
+                    "Add a space before inserting the transcription.",
+                    |saved| saved.leading_space,
+                    |saved, enabled| saved.leading_space = enabled,
+                    cx,
+                )),
+        )
     }
 
     fn history_settings(&self, cx: &mut Context<Self>) -> Div {

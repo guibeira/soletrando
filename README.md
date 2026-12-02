@@ -10,7 +10,11 @@ Extract the app ZIP inside the artifact, move `Soletrando.app` to Applications, 
 
 Choose **Set up locally** to install iii and Voice, or **Connect to another computer** to use an engine by address and port. Approve microphone access on the first recording. Before dictating into other apps, select **Text input → Grant access**, then enable Soletrando in **System Settings → Privacy & Security → Accessibility**.
 
-Use **Shortcut → Change shortcut** to choose the key combination. The macOS menu bar microphone turns green while listening and red if the engine is offline. Use **Open Soletrando** to return to the window and **Quit Soletrando** to stop the app and the local engine. **Start when I sign in** registers the app in macOS Login Items. Preferences, models, and logs are in `~/Library/Application Support/Soletrando`.
+After replacing an ad hoc build, macOS can keep an enabled Accessibility entry for the previous executable. If dictation records but the focused field stays empty, remove the old Soletrando entry using the minus button, add the installed `/Applications/Soletrando.app` using the plus button, and reopen it. **Text input** shows **Access granted** when the running app can send keystrokes.
+
+Open **Shortcut → Change shortcut**, then press and release the key you want. **Right Option** works on its own and is the default on a fresh Mac setup. You can also record a letter, a function key, or a combination. A letter assigned on its own becomes a global shortcut. Press Esc to keep your current shortcut. With a modifier alone, **Hold to talk** starts after a brief hold and **Press to toggle** responds to a tap. Left and right modifiers are distinct.
+
+The macOS menu bar microphone turns green while listening and red if the engine is offline. Use **Open Soletrando** to return to the window and **Quit Soletrando** to stop the app and the local engine. **Start when I sign in** registers the app in macOS Login Items. Preferences, models, and logs are in `~/Library/Application Support/Soletrando`.
 
 To build the app locally with Rust and the Xcode Command Line Tools, run the packaging script. It writes the app and ZIP to `dist/`.
 
@@ -19,6 +23,8 @@ git clone --branch feat/macos --single-branch https://github.com/guibeira/soletr
 cd soletrando
 bash scripts/package-macos.sh
 ```
+
+To preserve the app's signing identity across updates, set `SOLETRANDO_CODESIGN_IDENTITY` to the same Developer ID Application identity available in your signing keychain for each build. Without this setting, the packaging script produces an ad hoc test build.
 
 ## Run on Linux
 
@@ -47,7 +53,7 @@ Enter an IP address or hostname in **Address** and the iii listener port in **Po
 
 Select **Hold to talk** or **Press to toggle** in **Shortcut → Activation mode**. Hold the shortcut while speaking and release it to stop, or press it once to start and again to stop. Soletrando inserts recognized phrases during the recording and finishes processing any pending audio when you stop.
 
-**Enable global shortcut** registers `Ctrl+Shift+Space` on X11 and macOS if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
+**Enable global shortcut** registers `Ctrl+Shift+Space` on X11 if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
 
 **General → Show indicator** controls the floating indicator. The green waveform rises with speech, settles during pauses, and disappears when capture ends. A stationary red trace briefly signals an offline engine when you try to dictate. The indicator uses a non-focusable surface on X11 and Wayland compositors with layer-shell. On GNOME Wayland it uses XWayland.
 

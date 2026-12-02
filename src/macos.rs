@@ -19,7 +19,8 @@ unsafe extern "C" {
         error: *mut *mut c_char,
     ) -> *mut c_void;
     fn soletrando_capture_stop(handle: *mut c_void);
-    fn soletrando_accessibility(prompt: bool) -> bool;
+    fn soletrando_can_post_keys() -> bool;
+    fn soletrando_request_key_access();
     fn soletrando_type_unicode(text: *const u16, length: usize) -> bool;
     fn soletrando_starts_at_login() -> bool;
     fn soletrando_set_login(enabled: bool, error: *mut *mut c_char) -> bool;
@@ -32,6 +33,7 @@ unsafe extern "C" {
     fn soletrando_shortcut_configure(handle: *mut c_void, error: *mut *mut c_char)
     -> *const c_char;
     fn soletrando_shortcut_stop(handle: *mut c_void);
+    fn soletrando_shortcut_set_toggle(handle: *mut c_void, toggle: bool);
     pub(super) fn soletrando_tray_start(
         callback: extern "C" fn(*mut c_void, bool),
         context: *mut c_void,
@@ -195,17 +197,20 @@ impl Drop for MicrophoneInput {
     }
 }
 
-pub(crate) fn request_accessibility() -> bool {
-    // SAFETY: This system query takes no borrowed data. The UI calls it on its main thread.
-    unsafe { soletrando_accessibility(true) }
+pub(crate) const KEY_ACCESS_HELP: &str = "Allow this copy of Soletrando in System Settings → Privacy & Security → Accessibility. If Soletrando is already listed and typing fails, remove the old entry and add the app you are running.";
+
+pub(crate) fn can_post_keys() -> bool {
+    // SAFETY: CoreGraphics checks the current process without borrowing any data.
+    unsafe { soletrando_can_post_keys() }
+}
+
+pub(crate) fn request_key_access() {
+    // SAFETY: The button invokes the system permission request on the main thread.
+    unsafe { soletrando_request_key_access() }
 }
 
 pub(crate) fn type_text(mut text: &str) -> Result<()> {
-    // SAFETY: The permission check does not borrow or retain any data.
-    ensure!(
-        unsafe { soletrando_accessibility(false) },
-        "Allow Soletrando in System Settings → Privacy & Security → Accessibility"
-    );
+    ensure!(can_post_keys(), "{KEY_ACCESS_HELP}");
     while !text.is_empty() {
         // Quartz allows up to 20 UTF-16 units per keyboard event. Do not split a scalar value.
         let mut units = [0; 20];
@@ -268,7 +273,7 @@ impl ShortcutRegistration {
         let mut label = ptr::null();
         let mut error = ptr::null_mut();
         // SAFETY: Registration is on the GPUI main thread. Drop removes the callback before
-        // releasing its sender. The bridge's label points to static storage.
+        // releasing its sender. The registration owns the label until reconfiguration or drop.
         let handle = unsafe {
             soletrando_shortcut_start(
                 receive_shortcut,
@@ -280,7 +285,7 @@ impl ShortcutRegistration {
         let handle = NonNull::new(handle).with_context(|| {
             take_string(error).unwrap_or_else(|| "Cannot start keyboard shortcuts".into())
         })?;
-        // SAFETY: Successful registration supplies a NUL-terminated static label.
+        // SAFETY: Successful registration supplies a live NUL-terminated label.
         let label = unsafe { CStr::from_ptr(label) }
             .to_string_lossy()
             .into_owned();
@@ -300,12 +305,17 @@ impl ShortcutRegistration {
                 ._context
                 .send(ShortcutEvent::ConfigurationFailed(error));
         } else if !label.is_null() {
-            // SAFETY: A selected shortcut label is a NUL-terminated static string.
+            // SAFETY: The registration owns this NUL-terminated label while we copy it.
             let label = unsafe { CStr::from_ptr(label) }
                 .to_string_lossy()
                 .into_owned();
             let _ = self._context.send(ShortcutEvent::Ready(label, true));
         }
+    }
+
+    pub(crate) fn set_toggle(&self, toggle: bool) {
+        // SAFETY: Mode changes and shortcut callbacks run on the GPUI main thread.
+        unsafe { soletrando_shortcut_set_toggle(self.handle.as_ptr(), toggle) }
     }
 }
 

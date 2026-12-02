@@ -124,9 +124,20 @@ pub(crate) fn enable(
         match crate::macos::ShortcutRegistration::start(sender.clone()) {
             Ok(registration) => {
                 let mut requests = requests;
+                let mut mode = _mode;
+                registration.set_toggle(*mode.borrow_and_update() == ShortcutMode::Toggle);
                 cx.spawn(async move |_| {
-                    while requests.recv().await.is_some() {
-                        registration.configure();
+                    loop {
+                        tokio::select! {
+                            request = requests.recv() => {
+                                if request.is_none() { break; }
+                                registration.configure();
+                            }
+                            changed = mode.changed() => {
+                                if changed.is_err() { break; }
+                                registration.set_toggle(*mode.borrow_and_update() == ShortcutMode::Toggle);
+                            }
+                        }
                     }
                 })
                 .detach();

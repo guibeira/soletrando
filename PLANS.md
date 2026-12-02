@@ -17,7 +17,9 @@ Run dictation from a GPUI desktop client. The selected iii engine hosts Voice an
 - [x] 2026-12-01. Added macOS microphone capture, global shortcuts, keyboard events, a menu bar item, and login items to the shared desktop app.
 - [x] 2026-12-01. Verified the pinned macOS iii and Voice archives for Apple Silicon and Intel. Added a macOS packaging script and GitHub Actions workflow.
 - [x] 2026-12-01. Built both macOS architectures and packaged a universal app. Checked the ad hoc signature hashes and bundle metadata for both slices.
-- [ ] Verify the packaged app in a macOS graphical session with a microphone and a focused text field in another app.
+- [x] 2026-12-02. Tested the packaged Apple Silicon app with a physical microphone and a focused TextEdit document. [macOS QA results and reproduction steps](QA-macOS.md)
+- [x] 2026-12-02. Renewed Accessibility for the installed macOS app and verified that hold and toggle both insert at the TextEdit caret and preserve the clipboard.
+- [ ] Resolve the local macOS engine restart and language detection failures, and verify the indicator colors visually.
 
 ## Surprises & Discoveries
 
