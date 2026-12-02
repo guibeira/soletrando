@@ -19,6 +19,9 @@ unsafe extern "C" {
         error: *mut *mut c_char,
     ) -> *mut c_void;
     fn soletrando_capture_stop(handle: *mut c_void);
+    fn soletrando_microphone_authorization() -> isize;
+    fn soletrando_request_microphone_access();
+    fn soletrando_open_microphone_settings();
     fn soletrando_can_post_keys() -> bool;
     fn soletrando_request_key_access();
     fn soletrando_type_unicode(text: *const u16, length: usize) -> bool;
@@ -198,6 +201,61 @@ impl Drop for MicrophoneInput {
 }
 
 pub(crate) const KEY_ACCESS_HELP: &str = "Allow this copy of Soletrando in System Settings → Privacy & Security → Accessibility. If Soletrando is already listed and typing fails, remove the old entry and add the app you are running.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MicrophoneAccess {
+    NotDetermined,
+    Restricted,
+    Denied,
+    Granted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SetupPermissions {
+    pub(crate) microphone: MicrophoneAccess,
+    pub(crate) accessibility: bool,
+}
+
+impl SetupPermissions {
+    pub(crate) fn current() -> Self {
+        // SAFETY: These read-only system queries take no pointers.
+        let (audio, accessibility) = unsafe {
+            (
+                soletrando_microphone_authorization(),
+                soletrando_can_post_keys(),
+            )
+        };
+        // AVAuthorizationStatus is an NSInteger. Unknown values must also block setup.
+        let microphone = match audio {
+            0 => MicrophoneAccess::NotDetermined,
+            2 => MicrophoneAccess::Denied,
+            3 => MicrophoneAccess::Granted,
+            _ => MicrophoneAccess::Restricted,
+        };
+        Self {
+            microphone,
+            accessibility,
+        }
+    }
+
+    pub(crate) fn microphone_allowed(self) -> bool {
+        self.microphone == MicrophoneAccess::Granted
+    }
+
+    pub(crate) fn ready(self) -> bool {
+        self.microphone_allowed() && self.accessibility
+    }
+}
+
+pub(crate) fn request_microphone_access() {
+    // SAFETY: AVFoundation owns the asynchronous request and its completion handler.
+    unsafe { soletrando_request_microphone_access() };
+}
+
+pub(crate) fn open_microphone_settings() {
+    // SAFETY: The UI invokes this pointer-free AppKit call on the main thread.
+    unsafe { soletrando_open_microphone_settings() };
+}
 
 pub(crate) fn can_post_keys() -> bool {
     // SAFETY: CoreGraphics checks the current process without borrowing any data.

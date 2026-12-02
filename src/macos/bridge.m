@@ -83,12 +83,25 @@ char *soletrando_microphones(void) {
 }
 @end
 
+NSInteger soletrando_microphone_authorization(void) {
+    return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+}
+
+void soletrando_request_microphone_access(void) {
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+        (void)granted;
+    }];
+}
+
+void soletrando_open_microphone_settings(void) {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+        @"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"]];
+}
+
 void *soletrando_capture_start(const char *device_id, AudioCallback callback, void *context, char **error) {
-    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    AVAuthorizationStatus status = soletrando_microphone_authorization();
     if (status == AVAuthorizationStatusNotDetermined) {
-        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
-            (void)granted;
-        }];
+        soletrando_request_microphone_access();
         set_error(error, @"Allow microphone access, then start recording again.");
         return NULL;
     }
@@ -159,10 +172,9 @@ bool soletrando_can_post_keys(void) {
 }
 
 void soletrando_request_key_access(void) {
-    if (!CGRequestPostEventAccess()) {
-        NSURL *settings = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
-        [NSWorkspace.sharedWorkspace openURL:settings];
-    }
+    CGRequestPostEventAccess();
+    NSURL *settings = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+    [NSWorkspace.sharedWorkspace openURL:settings];
 }
 
 static atomic_bool bare_a_shortcut;

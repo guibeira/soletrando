@@ -77,3 +77,8 @@ Após reiniciar o Mac, a versão com o seletor de uma tecla estava aberta pela p
 O teste `published_voice_installs_and_transcribes_through_iii` passou no Mac em diretório isolado. Usou um WAV sintético em português, mono, PCM16 a 16 kHz. Instalou os binários publicados, obteve um resultado de detecção, preparou Whisper Tiny e transcreveu pelos clientes local e remoto em loopback usando Metal. A asserção de idioma desse teste aceita qualquer código não vazio.
 
 Ao terminar, restaurei as preferências remotas anteriores, com o modo de segurar e **Show indicator** ligado. O modelo local permaneceu instalado.
+## Onboarding de permissões no macOS · 2 de dezembro de 2026
+
+Validação em Apple Silicon, com o pacote aberto pelo Finder/LaunchServices em `/Applications/Soletrando.app`. O app conectou à engine remota por endereço e porta. Depois da autorização de microfone, chegou a **Allow text input** sem exigir gravação de teste. O teste de integração com os binários publicados também transcreveu um WAV pelas conexões local e remota.
+
+Para reproduzir o bloqueio de Acessibilidade entre builds ad hoc, autorize uma versão em **Privacy & Security → Accessibility**, substitua-a por um build diferente e abra o onboarding. Neste Mac, o interruptor continuava ligado. A autorização de Acessibilidade correspondia à assinatura do executável anterior, enquanto a autorização de microfone já correspondia à versão instalada. **Continue** ficou desabilitado. A correção para essa instalação é remover a entrada antiga com **−** e adicionar o aplicativo de **Applications** com **+**. Em uma instalação autorizada, voltar ao app deve mostrar **Allowed** e habilitar **Continue**.

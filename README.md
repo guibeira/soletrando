@@ -8,7 +8,7 @@ Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successf
 
 Extract the app ZIP inside the artifact, move `Soletrando.app` to Applications, and open it. The test package uses ad hoc signing. If macOS blocks the first launch, open **System Settings → Privacy & Security** and select **Open Anyway** for Soletrando.
 
-Choose **Set up locally** to install iii and Voice, or **Connect to another computer** to use an engine by address and port. Approve microphone access on the first recording. Before dictating into other apps, select **Text input → Grant access**, then enable Soletrando in **System Settings → Privacy & Security → Accessibility**.
+Choose **Set up locally** to install iii and Voice, or **Connect to another computer** to use an engine by address and port. Both paths use the microphone on your Mac. On **Microphone**, allow access, then select **Continue**. You can also test your input here. On **Accessibility**, select **Open System Settings** and enable Soletrando in **Privacy & Security → Accessibility**. Return to the app and select **Continue** when it shows **Allowed**. If you already granted access, you can continue immediately. After you finish setup, the app reopens in **Desktop Settings**.
 
 After replacing an ad hoc build, macOS can keep an enabled Accessibility entry for the previous executable. If dictation records but the focused field stays empty, remove the old Soletrando entry using the minus button, add the installed `/Applications/Soletrando.app` using the plus button, and reopen it. **Text input** shows **Access granted** when the running app can send keystrokes.
 

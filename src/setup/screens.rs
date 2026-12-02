@@ -1,12 +1,12 @@
 use gpui::{AnyElement, Context, Div, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
-use super::{Page, Setup};
+use super::{Page, Setup, Step};
 use crate::ui::{
     Button, ButtonStyle, Field, Notice, Progress, RecordingIndicator, Status, panel, theme,
 };
 
 pub(super) struct Screen {
-    pub(super) step: usize,
+    pub(super) step: Step,
     pub(super) context: &'static str,
     pub(super) title: &'static str,
     pub(super) description: &'static str,
@@ -17,56 +17,64 @@ impl Setup {
     pub(super) fn screen(&self, compact: bool, cx: &mut Context<Self>) -> Screen {
         let (step, context, title, description, content) = match &self.page {
             Page::Engine => (
-                0,
+                Step::Engine,
                 "SETUP / ENGINE",
                 "Where should we process your voice?",
                 "Use this computer or connect Soletrando to an engine on another machine.",
                 self.engine_choices(compact, cx).into_any_element(),
             ),
             Page::Local => (
-                0,
+                Step::Engine,
                 "SETUP / ENGINE",
                 "Let's set up this computer",
                 "Review the components. You will choose a speech model later.",
                 self.local_setup(cx).into_any_element(),
             ),
             Page::Remote(form) => (
-                0,
+                Step::Engine,
                 "SETUP / ENGINE",
                 "Connect your other computer",
                 "Enter the address and port of an iii engine running Voice.",
                 form.render().into_any_element(),
             ),
             Page::Confirm => (
-                0,
+                Step::Engine,
                 "SETUP / ENGINE",
                 "Is this your computer?",
                 "Check the computer details before you use its speech service.",
                 self.engine_details().into_any_element(),
             ),
             Page::Microphone => (
-                1,
+                Step::Microphone,
                 "SETUP / MICROPHONE",
                 "Let's check your microphone",
                 "Use the microphone on this device, including when you connect to a remote engine.",
                 self.microphone_screen(cx).into_any_element(),
             ),
+            #[cfg(target_os = "macos")]
+            Page::Accessibility => (
+                Step::Accessibility,
+                "SETUP / ACCESSIBILITY",
+                "Allow text input",
+                "Give Soletrando permission to type your dictation into the active text field.",
+                self.accessibility_screen(cx).into_any_element(),
+            ),
             Page::Language => (
-                2,
+                Step::Language,
                 "SETUP / VOICE AND LANGUAGE",
                 "Speak in your own words",
                 "Record a short sample in your language, then confirm the result.",
                 self.language_screen(cx).into_any_element(),
             ),
             Page::Model => (
-                3,
+                Step::Model,
                 "SETUP / MODEL",
                 "Choose your speech model",
                 "The selected engine stores the model and processes your audio.",
                 self.models(cx).into_any_element(),
             ),
             Page::Dictation => (
-                4,
+                Step::Dictation,
                 "SETUP / FIRST DICTATION",
                 "You are ready. Start speaking.",
                 "Try a short dictation and check the text before you finish.",
@@ -110,11 +118,31 @@ impl Setup {
     }
 
     pub(super) fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Settings) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.update_permissions();
+            if let Some(required) = self.permissions.required_before(&self.page) {
+                self.open(required, window, cx);
+                return;
+            }
+        }
+        if !self.primary().1 || self.job.is_some() || self.capture.is_some() {
+            cx.notify();
+            return;
+        }
         match self.page {
             Page::Engine => {}
             Page::Local => self.connect_local(window, cx),
             Page::Remote(_) => self.connect_remote(window, cx),
             Page::Confirm => self.open(Page::Microphone, window, cx),
+            #[cfg(target_os = "macos")]
+            Page::Microphone => self.open(Page::Accessibility, window, cx),
+            #[cfg(target_os = "macos")]
+            Page::Accessibility => self.open(Page::Language, window, cx),
+            #[cfg(not(target_os = "macos"))]
             Page::Microphone => self.open(Page::Language, window, cx),
             Page::Language => {
                 let language = if self.show_language_field {
@@ -136,6 +164,11 @@ impl Setup {
             Page::Local => ("Install and continue", true),
             Page::Remote(_) => ("Check connection", true),
             Page::Confirm => ("Use this engine", true),
+            #[cfg(target_os = "macos")]
+            Page::Microphone => ("Continue", self.permissions.microphone_allowed()),
+            #[cfg(target_os = "macos")]
+            Page::Accessibility => ("Continue", self.permissions.ready()),
+            #[cfg(not(target_os = "macos"))]
             Page::Microphone => ("Continue", self.microphone_tested),
             Page::Language => (
                 "Confirm language",
@@ -219,6 +252,15 @@ impl Setup {
     }
 
     fn microphone_screen(&self, cx: &mut Context<Self>) -> Div {
+        let content = stack();
+        #[cfg(target_os = "macos")]
+        let content = {
+            let content = content.child(self.microphone_permission_card(cx));
+            if !self.permissions.microphone_allowed() {
+                return content;
+            }
+            content
+        };
         let devices = self.microphones.iter().map(|microphone| {
             let id = microphone.id.clone();
             let label = microphone.label.clone();
@@ -245,12 +287,16 @@ impl Setup {
                 cx.notify();
             }))
         });
-        stack()
+        content
             .child(
                 panel()
                     .child(labeled(
                         "Input microphone",
-                        "Choose an input. Read a sentence when the test starts.",
+                        if cfg!(target_os = "macos") {
+                            "You can test your input or continue with this microphone."
+                        } else {
+                            "Choose an input. Read a sentence when the test starts."
+                        },
                     ))
                     .children(devices)
                     .when(self.microphones.is_empty(), |this| {
