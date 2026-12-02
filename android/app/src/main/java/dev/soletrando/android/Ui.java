@@ -61,6 +61,12 @@ final class Ui {
                 rounded(view.getContext(), color, radius, stroke), null));
     }
 
+    static Mic floatingMic(Context context) {
+        Mic mic = new Mic(context, INK, true);
+        buttonBackground(mic, TEXT, 40, 0);
+        return mic;
+    }
+
     static TextView action(Context context, String label, boolean primary, Runnable run) {
         TextView view = text(context, label, 14, primary ? INK : TEXT, 600);
         view.setGravity(Gravity.CENTER);
@@ -109,15 +115,22 @@ final class Ui {
     static final class Mic extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int color;
+        private final boolean scalesWithButton;
 
         Mic(Context context, int color) {
+            this(context, color, false);
+        }
+
+        private Mic(Context context, int color, boolean scalesWithButton) {
             super(context);
             this.color = color;
+            this.scalesWithButton = scalesWithButton;
         }
 
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float size = Math.min(dp(getContext(), 24), Math.min(getWidth(), getHeight()));
+            int bounds = Math.min(getWidth(), getHeight());
+            float size = scalesWithButton ? bounds * 24f / 56 : Math.min(dp(getContext(), 24), bounds);
             canvas.save();
             canvas.translate((getWidth() - size) / 2, (getHeight() - size) / 2);
             canvas.scale(size / 24, size / 24);

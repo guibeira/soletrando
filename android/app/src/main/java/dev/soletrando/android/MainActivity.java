@@ -7,6 +7,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
@@ -16,9 +17,11 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -120,6 +123,8 @@ public final class MainActivity extends Activity {
 
     private void show(Page next) {
         cancelCheck();
+        var insets = getWindow().getInsetsController();
+        if (insets != null) insets.hide(WindowInsets.Type.ime());
         page = next;
         connectionError = "";
         render();
@@ -262,7 +267,10 @@ public final class MainActivity extends Activity {
         add(body, engine, 16);
         add(body, Ui.action(this, "Speech language · " + languageName(preferences.language()), false, this::chooseLanguage), 12);
         add(body, detail("Model on engine", preferences.model() + " · whisper.cpp"), 12);
-        add(body, settingSwitch("Floating mic", "Show next to editable text.", "floating_mic", preferences.floatingMic()), 12);
+        LinearLayout floatingMic = settingSwitch("Floating mic", "Drag the mic to move it while it is idle.",
+                "floating_mic", preferences.floatingMic());
+        add(floatingMic, Ui.action(this, "Position and size", false, this::chooseMicAppearance), 8);
+        add(body, floatingMic, 12);
         add(body, Ui.action(this, microphoneGranted() ? "Microphone permissions" : "Allow microphone", false,
                 microphoneGranted() ? this::openAppPermissions : this::askMicrophone), 12);
         add(body, Ui.action(this, "Accessibility settings", false, this::openAccessibility), 12);
@@ -278,6 +286,72 @@ public final class MainActivity extends Activity {
         toggle.setOnCheckedChangeListener((button, enabled) -> preferences.storage.edit().putBoolean(key, enabled).apply());
         add(card, toggle, 8);
         return card;
+    }
+
+    private void chooseMicAppearance() {
+        Preferences.MicAppearance saved = preferences.micAppearance();
+        LinearLayout controls = Ui.column(this);
+        int inset = dp(this, 24);
+        controls.setPadding(inset, dp(this, 12), inset, dp(this, 12));
+        FrameLayout preview = new FrameLayout(this);
+        preview.setBackground(Ui.rounded(this, Ui.CANVAS, 12, Ui.BORDER));
+        preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        Ui.Mic mic = Ui.floatingMic(this);
+        preview.addView(mic, new FrameLayout.LayoutParams(0, 0));
+        controls.addView(preview, -1, dp(this, 152));
+
+        SeekBar horizontal = micSlider(controls, "Horizontal position", 0, 100, saved.horizontal());
+        SeekBar vertical = micSlider(controls, "Vertical position", 0, 100, saved.vertical());
+        SeekBar size = micSlider(controls, "Size", Preferences.MicAppearance.MIN_SIZE,
+                Preferences.MicAppearance.MAX_SIZE, saved.size());
+        Runnable updatePreview = () -> {
+            int diameter = dp(this, size.getProgress() * .7f);
+            if (mic.getLayoutParams().width != diameter) {
+                mic.setLayoutParams(new FrameLayout.LayoutParams(diameter, diameter));
+            }
+            int margin = dp(this, 10);
+            mic.setTranslationX(margin + Math.max(0, preview.getWidth() - diameter - 2 * margin)
+                    * horizontal.getProgress() / 100f);
+            mic.setTranslationY(margin + Math.max(0, preview.getHeight() - diameter - 2 * margin)
+                    * vertical.getProgress() / 100f);
+        };
+        SeekBar.OnSeekBarChangeListener update = new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar slider, int progress, boolean fromUser) { updatePreview.run(); }
+            @Override public void onStartTrackingTouch(SeekBar slider) { }
+            @Override public void onStopTrackingTouch(SeekBar slider) { }
+        };
+        horizontal.setOnSeekBarChangeListener(update);
+        vertical.setOnSeekBarChangeListener(update);
+        size.setOnSeekBarChangeListener(update);
+        preview.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                updatePreview.run());
+        add(controls, Ui.action(this, "Reset to default", false, () -> {
+            var defaults = Preferences.MicAppearance.DEFAULT;
+            horizontal.setProgress(defaults.horizontal());
+            vertical.setProgress(defaults.vertical());
+            size.setProgress(defaults.size());
+        }), 8);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(controls);
+        new AlertDialog.Builder(this).setTitle("Position and size").setView(scroll)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (dialog, button) -> preferences.saveMicAppearance(
+                        new Preferences.MicAppearance(horizontal.getProgress(), vertical.getProgress(), size.getProgress())))
+                .show();
+    }
+
+    private SeekBar micSlider(LinearLayout body, String label, int min, int max, int value) {
+        add(body, Ui.text(this, label, 13, Ui.TEXT, 600), 12);
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription(label);
+        slider.setMin(min);
+        slider.setMax(max);
+        slider.setProgress(value);
+        slider.setMinimumHeight(dp(this, 40));
+        slider.setThumbTintList(ColorStateList.valueOf(Ui.TEXT));
+        slider.setProgressTintList(ColorStateList.valueOf(Ui.GREEN));
+        body.addView(slider, -1, -2);
+        return slider;
     }
 
     private void chooseLanguage() {

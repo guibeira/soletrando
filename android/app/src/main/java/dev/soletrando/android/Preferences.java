@@ -15,6 +15,7 @@ import java.util.List;
 
 final class Preferences {
     private static final int HISTORY_LIMIT = 100;
+    static final String MIC_APPEARANCE = "floating_mic_appearance";
     final SharedPreferences storage;
 
     Preferences(Context context) {
@@ -39,6 +40,35 @@ final class Preferences {
     String model() { return storage.getString("model", ""); }
     boolean floatingMic() { return storage.getBoolean("floating_mic", true); }
     boolean historyEnabled() { return storage.getBoolean("history_enabled", false); }
+
+    record MicAppearance(int horizontal, int vertical, int size) {
+        static final int MIN_SIZE = 48;
+        static final int MAX_SIZE = 80;
+        static final MicAppearance DEFAULT = new MicAppearance(100, 50, 56);
+
+        MicAppearance {
+            horizontal = Math.max(0, Math.min(horizontal, 100));
+            vertical = Math.max(0, Math.min(vertical, 100));
+            size = Math.max(MIN_SIZE, Math.min(size, MAX_SIZE));
+        }
+    }
+
+    MicAppearance micAppearance() {
+        String saved = storage.getString(MIC_APPEARANCE, "");
+        if (saved.isEmpty()) return MicAppearance.DEFAULT;
+        String[] values = saved.split(",");
+        if (values.length != 3) return MicAppearance.DEFAULT;
+        try {
+            return new MicAppearance(Integer.parseInt(values[0]), Integer.parseInt(values[1]), Integer.parseInt(values[2]));
+        } catch (NumberFormatException invalid) {
+            return MicAppearance.DEFAULT;
+        }
+    }
+
+    void saveMicAppearance(MicAppearance appearance) {
+        storage.edit().putString(MIC_APPEARANCE,
+                appearance.horizontal() + "," + appearance.vertical() + "," + appearance.size()).apply();
+    }
 
     List<String> languages() {
         List<String> languages = new ArrayList<>();

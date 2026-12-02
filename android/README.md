@@ -17,6 +17,6 @@ bash android/build.sh
 2. Allow microphone access. In Android Accessibility settings, enable **Soletrando floating mic**. Android may require **Allow restricted settings** in App info for a sideloaded APK.
 3. Open a normal text field. Tap the microphone, speak, and tap **OK**. Soletrando sends one WAV to the connected Voice Worker, then inserts the response at the cursor. **Cancel** discards the recording. **Retry** keeps the confirmed audio available when the engine fails.
 
-The floating control uses the Android accessibility input method and stays out of password fields. Audio remains in memory while recording and is sent only after confirmation. **Settings** includes the active model, language, microphone access, a floating mic switch, and optional history stored on the device.
+The floating control uses the Android accessibility input method and stays out of password fields. Audio remains in memory while recording and is sent only after confirmation. **Settings** includes the active model, language, microphone access, a floating mic switch, and optional history stored on the device. Open **Position and size** under **Floating mic** to adjust the button with a live preview. You can also drag the button while it is idle. Soletrando saves the position and size on the device.
 
 The app bundles Inter 4.1 under its SIL Open Font License in `app/src/main/assets/Inter-OFL.txt`.

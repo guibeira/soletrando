@@ -1,6 +1,7 @@
 package dev.soletrando.android;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.InputMethod;
 import android.app.KeyguardManager;
@@ -10,12 +11,18 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.inputmethod.EditorInfo;
@@ -33,6 +40,7 @@ import static dev.soletrando.android.Ui.dp;
 
 public final class DictationService extends AccessibilityService {
     private enum State { READY, LISTENING, STOPPED, TRANSCRIBING, INSERTED, OFFLINE, ERROR }
+    private static final int MIC_SCREEN_INSETS = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -40,6 +48,8 @@ public final class DictationService extends AccessibilityService {
         if ("address".equals(name) || "port".equals(name) || "floating_mic".equals(name)) {
             discard();
             render();
+        } else if (Preferences.MIC_APPEARANCE.equals(name)) {
+            updateMicAppearance();
         }
     };
     private final BroadcastReceiver screenChanged = new BroadcastReceiver() {
@@ -56,6 +66,7 @@ public final class DictationService extends AccessibilityService {
     private Preferences preferences;
     private WindowManager windows;
     private View overlay;
+    private Preferences.MicAppearance shownMic;
     private Ui.Wave waveform;
     private TextView listeningLabel;
     private EditorInfo editor;
@@ -96,6 +107,11 @@ public final class DictationService extends AccessibilityService {
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (state == State.READY) render();
+    }
 
     @Override public void onInterrupt() {
         discard();
@@ -278,6 +294,7 @@ public final class DictationService extends AccessibilityService {
     private void hideOverlay() {
         if (overlay != null && overlay.isAttachedToWindow()) windows.removeViewImmediate(overlay);
         overlay = null;
+        shownMic = null;
         waveform = null;
         listeningLabel = null;
     }
@@ -286,13 +303,15 @@ public final class DictationService extends AccessibilityService {
         hideOverlay();
         if (!shouldShow()) return;
         int width;
+        Preferences.MicAppearance appearance = null;
         if (state == State.READY) {
-            Ui.Mic mic = new Ui.Mic(this, Ui.INK);
-            Ui.buttonBackground(mic, Ui.TEXT, 28, 0);
+            appearance = preferences.micAppearance();
+            shownMic = appearance;
+            Ui.Mic mic = Ui.floatingMic(this);
             mic.setContentDescription("Start voice dictation");
             mic.setOnClickListener(view -> start());
             overlay = mic;
-            width = dp(this, 56);
+            width = dp(this, appearance.size());
         } else {
             LinearLayout panel = Ui.row(this);
             panel.setBackground(Ui.rounded(this, Ui.SURFACE, 20, Ui.BORDER));
@@ -342,12 +361,13 @@ public final class DictationService extends AccessibilityService {
             width = Math.min(dp(this, 344), windows.getCurrentWindowMetrics().getBounds().width() - dp(this, 48));
         }
         WindowManager.LayoutParams layout = new WindowManager.LayoutParams(width,
-                state == State.READY ? dp(this, 56) : WindowManager.LayoutParams.WRAP_CONTENT,
+                appearance != null ? width : WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
         layout.x = dp(this, 24);
+        if (appearance != null) placeMic(overlay, layout, appearance);
         layout.setTitle("Soletrando floating dictation");
         try {
             windows.addView(overlay, layout);
@@ -356,6 +376,89 @@ public final class DictationService extends AccessibilityService {
             discard();
             hideOverlay();
         }
+    }
+
+    private void updateMicAppearance() {
+        if (state == State.READY && preferences != null && !preferences.micAppearance().equals(shownMic)) {
+            render();
+        }
+    }
+
+    private Rect micTravel(int diameter) {
+        var metrics = windows.getCurrentWindowMetrics();
+        Insets reserved = metrics.getWindowInsets().getInsetsIgnoringVisibility(MIC_SCREEN_INSETS);
+        Rect bounds = metrics.getBounds();
+        int xTravel = Math.max(0, bounds.width() - reserved.left - reserved.right - diameter);
+        int yTravel = Math.max(0, bounds.height() - reserved.top - reserved.bottom - diameter);
+        int xMargin = Math.min(dp(this, 24), xTravel / 2);
+        int yMargin = Math.min(dp(this, 24), yTravel / 2);
+        return new Rect(xMargin, yMargin, xTravel - xMargin, yTravel - yMargin);
+    }
+
+    @SuppressLint("RtlHardcoded") // Drag coordinates use the physical left of the display.
+    private void placeMic(View mic, WindowManager.LayoutParams layout, Preferences.MicAppearance appearance) {
+        Rect travel = micTravel(layout.width);
+        layout.gravity = Gravity.TOP | Gravity.LEFT;
+        layout.setFitInsetsTypes(MIC_SCREEN_INSETS);
+        layout.setFitInsetsIgnoringVisibility(true);
+        layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        layout.x = travel.left + Math.round(travel.width() * appearance.horizontal() / 100f);
+        layout.y = travel.top + Math.round(travel.height() * appearance.vertical() / 100f);
+        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        mic.setOnTouchListener(new View.OnTouchListener() {
+            private float touchX;
+            private float touchY;
+            private int startX;
+            private int startY;
+            private boolean dragging;
+
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN -> {
+                        touchX = event.getRawX();
+                        touchY = event.getRawY();
+                        startX = layout.x;
+                        startY = layout.y;
+                        dragging = false;
+                        view.setPressed(true);
+                    }
+                    case MotionEvent.ACTION_MOVE -> {
+                        float dx = event.getRawX() - touchX;
+                        float dy = event.getRawY() - touchY;
+                        if (!dragging && Math.hypot(dx, dy) <= slop) return true;
+                        dragging = true;
+                        view.setPressed(false);
+                        layout.x = Math.max(travel.left, Math.min(travel.right, startX + Math.round(dx)));
+                        layout.y = Math.max(travel.top, Math.min(travel.bottom, startY + Math.round(dy)));
+                        windows.updateViewLayout(view, layout);
+                    }
+                    case MotionEvent.ACTION_UP -> {
+                        view.setPressed(false);
+                        if (dragging) {
+                            dragging = false;
+                            int x = travel.width() == 0 ? appearance.horizontal()
+                                    : Math.round(100f * (layout.x - travel.left) / travel.width());
+                            int y = travel.height() == 0 ? appearance.vertical()
+                                    : Math.round(100f * (layout.y - travel.top) / travel.height());
+                            shownMic = new Preferences.MicAppearance(x, y, appearance.size());
+                            preferences.saveMicAppearance(shownMic);
+                        } else {
+                            view.performClick();
+                        }
+                    }
+                    case MotionEvent.ACTION_CANCEL -> {
+                        view.setPressed(false);
+                        if (dragging && view.isAttachedToWindow()) {
+                            layout.x = startX;
+                            layout.y = startY;
+                            windows.updateViewLayout(view, layout);
+                        }
+                    }
+                    default -> { }
+                }
+                return true;
+            }
+        });
     }
 
     private void openSettings() {
