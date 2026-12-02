@@ -1,6 +1,8 @@
 mod desktop_settings;
 mod flow;
 mod overlay;
+#[cfg(target_os = "macos")]
+mod permissions;
 mod screens;
 
 pub(crate) use overlay::Overlay;
@@ -46,10 +48,23 @@ enum Page {
     Remote(RemoteForm),
     Confirm,
     Microphone,
+    #[cfg(target_os = "macos")]
+    Accessibility,
     Language,
     Model,
     Dictation,
     Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Engine,
+    Microphone,
+    #[cfg(target_os = "macos")]
+    Accessibility,
+    Language,
+    Model,
+    Dictation,
 }
 
 struct RemoteForm {
@@ -106,6 +121,10 @@ pub(crate) struct Setup {
     microphones: Vec<Microphone>,
     microphone: Option<String>,
     microphone_tested: bool,
+    #[cfg(target_os = "macos")]
+    permissions: crate::macos::SetupPermissions,
+    #[cfg(target_os = "macos")]
+    permission_watch: Option<Task<()>>,
     detected: Option<String>,
     manual_language: Entity<InputState>,
     show_language_field: bool,
@@ -213,6 +232,10 @@ impl Setup {
             microphones: Vec::new(),
             microphone,
             microphone_tested: false,
+            #[cfg(target_os = "macos")]
+            permissions: crate::macos::SetupPermissions::current(),
+            #[cfg(target_os = "macos")]
+            permission_watch: None,
             detected: None,
             manual_language,
             show_language_field: false,
@@ -247,7 +270,14 @@ impl Setup {
     }
 
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let page = {
+            self.update_permissions();
+            self.permissions.required_before(&page).unwrap_or(page)
+        };
         self.page = page;
+        #[cfg(target_os = "macos")]
+        self.watch_permission_step(window, cx);
         self.error = None;
         self.focus.focus(window, cx);
         cx.notify();
@@ -382,7 +412,9 @@ impl Render for Setup {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(show_sidebar, |row| row.child(sidebar(screen.step)))
+                    .when(show_sidebar, |row| {
+                        row.child(sidebar(screen.step, viewport.height < px(720.)))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -403,6 +435,8 @@ impl Render for Setup {
                                     .child(
                                         div()
                                             .id(screen.title)
+                                            .role(gpui::Role::Group)
+                                            .aria_label(screen.title)
                                             .flex_1()
                                             .min_h_0()
                                             .flex()
@@ -415,6 +449,14 @@ impl Render for Setup {
                                                 screen.title,
                                                 screen.description,
                                                 engine_page && !stack_choices,
+                                                self.engine
+                                                    .as_ref()
+                                                    .filter(|engine| {
+                                                        cfg!(target_os = "macos")
+                                                            && !engine.is_local()
+                                                            && screen.step != Step::Engine
+                                                    })
+                                                    .map(|engine| engine.destination()),
                                             ))
                                             .child(self.content(screen.content)),
                                     )
@@ -431,6 +473,7 @@ fn heading(
     title: &'static str,
     description: &'static str,
     spacious: bool,
+    remote: Option<String>,
 ) -> Div {
     div()
         .flex_shrink_0()
@@ -438,7 +481,17 @@ fn heading(
         .flex_col()
         .pb(px(if spacious { 56.0 } else { 28.0 }))
         .gap(px(theme::GAP))
-        .child(eyebrow(context))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(theme::GAP))
+                .child(eyebrow(context))
+                .children(
+                    remote.map(|address| Status::badge(format!("Engine: {address}"), theme::MUTED)),
+                ),
+        )
         .child(
             div()
                 .text_size(px(theme::TITLE))
@@ -457,7 +510,7 @@ fn eyebrow(label: &'static str) -> Div {
         .child(label)
 }
 
-fn sidebar(step: usize) -> Div {
+fn sidebar(step: Step, compact: bool) -> Div {
     div()
         .w(px(252.0))
         .flex_shrink_0()
@@ -465,7 +518,7 @@ fn sidebar(step: usize) -> Div {
         .flex_col()
         .p(px(theme::INSET))
         .pt(px(32.0))
-        .gap(px(18.0))
+        .gap(px(if compact { 10.0 } else { 18.0 }))
         .bg(rgb(theme::SURFACE))
         .child(eyebrow("GET STARTED"))
         .child(
@@ -476,7 +529,7 @@ fn sidebar(step: usize) -> Div {
                 .child(div().child("Your voice."))
                 .child(div().child("On every screen.")),
         )
-        .child(steps(step))
+        .child(steps(step, compact))
         .child(div().flex_1())
         .child(icon(Icon::Lock, 20.0, theme::MUTED))
         .child(
@@ -487,42 +540,55 @@ fn sidebar(step: usize) -> Div {
         )
 }
 
-fn steps(step: usize) -> Div {
+fn steps(step: Step, compact: bool) -> Div {
     let labels = [
-        "Engine",
-        "Microphone",
-        "Voice and language",
-        "Model",
-        "First dictation",
+        (Step::Engine, "Engine"),
+        (Step::Microphone, "Microphone"),
+        #[cfg(target_os = "macos")]
+        (Step::Accessibility, "Accessibility"),
+        (Step::Language, "Voice and language"),
+        (Step::Model, "Model"),
+        (Step::Dictation, "First dictation"),
     ];
     div()
-        .mt(px(32.0))
+        .mt(px(if compact { 8.0 } else { 32.0 }))
         .flex()
         .flex_col()
-        .gap(px(28.0))
-        .children(labels.into_iter().enumerate().map(|(index, label)| {
-            let (background, number, text) = if index == step {
-                (theme::TEXT, theme::ON_PRIMARY, theme::TEXT)
-            } else {
-                (theme::RAISED, theme::MUTED, theme::MUTED)
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(16.0))
-                .text_color(rgb(text))
-                .child(
+        .gap(px(if compact { 12.0 } else { 28.0 }))
+        .children(
+            labels
+                .into_iter()
+                .enumerate()
+                .map(|(index, (item, label))| {
+                    let (background, number, text) = if item == step {
+                        (theme::TEXT, theme::ON_PRIMARY, theme::TEXT)
+                    } else if item < step {
+                        (theme::RAISED, theme::SUCCESS, theme::MUTED)
+                    } else {
+                        (theme::RAISED, theme::MUTED, theme::MUTED)
+                    };
                     div()
-                        .size(px(28.0))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(rgb(background))
-                        .text_color(rgb(number))
-                        .text_size(px(theme::SMALL))
-                        .child((index + 1).to_string()),
-                )
-                .child(label)
-        }))
+                        .gap(px(16.0))
+                        .text_color(rgb(text))
+                        .child(
+                            div()
+                                .size(px(28.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(rgb(background))
+                                .text_color(rgb(number))
+                                .text_size(px(theme::SMALL))
+                                .child(if item < step {
+                                    "✓".into()
+                                } else {
+                                    (index + 1).to_string()
+                                }),
+                        )
+                        .child(label)
+                }),
+        )
 }

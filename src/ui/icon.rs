@@ -7,6 +7,8 @@ pub(crate) enum Icon {
     Lock,
     Info,
     Microphone,
+    #[cfg(target_os = "macos")]
+    Keyboard,
 }
 
 pub(crate) fn icon(icon: Icon, edge: f32, color: u32) -> impl IntoElement {
@@ -14,6 +16,17 @@ pub(crate) fn icon(icon: Icon, edge: f32, color: u32) -> impl IntoElement {
         |_, _, _| (),
         move |bounds, (), window, _| {
             let strokes: &[&[(f32, f32)]] = match icon {
+                #[cfg(target_os = "macos")]
+                Icon::Keyboard => &[
+                    &[(2., 5.), (22., 5.), (22., 19.), (2., 19.), (2., 5.)],
+                    &[(5., 9.), (7., 9.)],
+                    &[(10., 9.), (12., 9.)],
+                    &[(15., 9.), (18., 9.)],
+                    &[(5., 12.), (7., 12.)],
+                    &[(10., 12.), (12., 12.)],
+                    &[(15., 12.), (18., 12.)],
+                    &[(7., 15.), (17., 15.)],
+                ],
                 Icon::Microphone => &[
                     &[
                         (9.0, 3.0),

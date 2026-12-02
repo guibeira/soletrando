@@ -805,7 +805,20 @@ impl Setup {
         }
         let previous = match self.page {
             Page::Engine | Page::Settings => return,
+            Page::Microphone
+                if self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| !engine.is_local()) =>
+            {
+                Page::Confirm
+            }
             Page::Local | Page::Remote(_) | Page::Confirm | Page::Microphone => Page::Engine,
+            #[cfg(target_os = "macos")]
+            Page::Accessibility => Page::Microphone,
+            #[cfg(target_os = "macos")]
+            Page::Language => Page::Accessibility,
+            #[cfg(not(target_os = "macos"))]
             Page::Language => Page::Microphone,
             Page::Model => Page::Language,
             Page::Dictation => Page::Model,

@@ -53,8 +53,9 @@ impl RenderOnce for Button {
                 (theme::RAISED, theme::TEXT, theme::BORDER, theme::SELECTED)
             }
         };
-        let button = div()
-            .id(self.id)
+        let button = gpui_kit::base::Button::new(self.id)
+            .accessibility_label(self.label.clone())
+            .disabled(self.on_click.is_none())
             .w_full()
             .h(px(theme::CONTROL_HEIGHT))
             .flex_shrink_0()
@@ -73,7 +74,6 @@ impl RenderOnce for Button {
 
         let button = match self.on_click {
             Some(handler) => button
-                .tab_index(0)
                 .cursor_pointer()
                 .hover(move |style| style.bg(rgb(hover)))
                 .focus(|style| style.border_2().border_color(rgb(theme::MUTED)))
@@ -103,6 +103,12 @@ pub(crate) struct Status(pub(crate) &'static str);
 
 impl RenderOnce for Status {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        Self::badge(self.0, theme::MUTED)
+    }
+}
+
+impl Status {
+    pub(crate) fn badge(label: impl Into<SharedString>, color: u32) -> Div {
         div()
             .flex()
             .items_center()
@@ -113,9 +119,9 @@ impl RenderOnce for Status {
             .rounded(px(8.0))
             .bg(rgb(theme::RAISED))
             .text_size(px(theme::SMALL))
-            .text_color(rgb(theme::MUTED))
-            .child(div().size(px(6.0)).rounded_full().bg(rgb(theme::MUTED)))
-            .child(self.0)
+            .text_color(rgb(color))
+            .child(div().size(px(6.0)).rounded_full().bg(rgb(color)))
+            .child(label.into())
     }
 }
 
