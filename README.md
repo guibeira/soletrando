@@ -51,7 +51,7 @@ Enter an IP address or hostname in **Address** and the iii listener port in **Po
 
 ## Dictate
 
-Select **Hold to talk** or **Press to toggle** in **Shortcut → Activation mode**. Hold the shortcut while speaking and release it to stop, or press it once to start and again to stop. Soletrando sends the whole recording to Voice when you release the shortcut or press it to stop, then types the completed transcription into the focused field. At the recording limit, the microphone stops and Soletrando waits for the shortcut before it sends the audio.
+**Hold to talk** is the default. Hold the shortcut while speaking and release it to transcribe. To start and stop with separate presses, select **Press to toggle** in **Shortcut → Activation mode**. Soletrando sends the whole recording to Voice when you release the shortcut or press it to stop, then types the completed transcription into the focused field. At the recording limit, the microphone stops and Soletrando waits for the shortcut before it sends the audio.
 
 **Enable global shortcut** registers `Ctrl+Shift+Space` on X11 if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
 
