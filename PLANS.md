@@ -1,0 +1,42 @@
+# Soletrando desktop
+
+## Purpose / Big Picture
+
+Run dictation from a GPUI desktop client. The selected iii engine hosts Voice and its models. The desktop captures audio and controls onboarding and dictation.
+
+## Progress
+
+- [x] 2026-12-01. Confirmed the pinned iii 0.27.0 and Voice 0.3.0 Linux release assets.
+- [x] 2026-12-01. Implemented the local installer, remote connection, microphone capture, model setup, and dictation.
+- [x] 2026-12-01. Installed the published packages in an isolated directory and transcribed through both client paths. Voice reported Vulkan.
+- [x] 2026-12-01. Verified the desktop microphone test and language detection under X11 with a PipeWire loopback source.
+- [x] 2026-12-01. Completed the X11 onboarding through the first transcription and verified that the app saved and restored the local preferences.
+- [x] 2026-12-01. Verified that the X11 global shortcut recorded and copied text while Soletrando lacked focus. Verified that terminating the app released the managed engine port.
+- [x] 2026-12-01. Added hold and toggle modes for the global shortcut and switched its output to direct keyboard input through IBus.
+- [x] 2026-12-01. Added the Desktop Settings navigation and made saved setups open it directly while the engine reconnects.
+- [x] 2026-12-01. Added macOS microphone capture, global shortcuts, keyboard events, a menu bar item, and login items to the shared desktop app.
+- [x] 2026-12-01. Verified the pinned macOS iii and Voice archives for Apple Silicon and Intel. Added a macOS packaging script and GitHub Actions workflow.
+- [ ] Verify the packaged app in a macOS graphical session with a microphone and a focused text field in another app.
+
+## Surprises & Discoveries
+
+- The versioned Voice GitHub release points to a content-addressed build release. Use the linked archive and the published SHA-256.
+- A remote client connects to an existing iii endpoint. Access control is supplied by that endpoint. Its operator controls the active model.
+- The published iii 0.27.0 binary accepts a `workers` array with a named `iii-worker-manager` entry. Preserve the private loopback port across restarts because iii persists that configuration.
+- Use a distinct SDK client identity per connection. The engine rejects duplicate worker names in one namespace.
+- Local child processes exit if their Linux parent terminates. This frees the engine port for the next launch.
+
+## Decision Log
+
+- 2026-12-01. Use the native Voice SDK calls and keep the UI responsive with asynchronous I/O. Run the managed iii listener on loopback.
+- 2026-12-01. Use PipeWire capture and Waveform feedback on Linux. Pass the user's confirmed language with each transcription.
+
+## Outcomes & Retrospective
+
+The Linux client can provision its engine, complete speech setup, and dictate from the graphical app. The global shortcut inserts text through IBus at the focused caret. Generated pairing codes and macOS validation are follow-up work.
+
+## Validation and Acceptance
+
+The Rust build, Clippy, and four tests passed. The integration test downloaded the published packages, installed Whisper Tiny, confirmed language detection returned a result, and transcribed in Portuguese using both local and remote client paths. X11 screenshots use a virtual PipeWire source and a test fixture.
+
+The shortcut emitted one press and one release while held in Xvfb. The IBus integration inserted Portuguese text at the caret in GTK on X11 and GNOME Wayland and restored the original keyboard engine. The X11 fixture also verified that the mouse position did not affect the destination and that the clipboard contents stayed intact.

@@ -1,0 +1,70 @@
+# Soletrando
+
+Soletrando is a GPUI Kit desktop client for dictation through an iii engine that runs Voice. It supports Linux x86-64 with glibc and macOS 13 or newer on Apple Silicon and Intel.
+
+## Install on macOS
+
+Extract the matching `Soletrando-*-apple-darwin.zip` from the **macOS app** GitHub Actions run, move `Soletrando.app` to Applications, and open it. Choose `aarch64` for Apple Silicon or `x86_64` for Intel. The test package uses ad hoc signing. If macOS blocks the first launch, open **System Settings → Privacy & Security** and select **Open Anyway** for Soletrando.
+
+Choose **Set up locally** to install iii and Voice, or **Connect to another computer** to use an engine by address and port. Approve microphone access on the first recording. Before dictating into other apps, select **Text input → Grant access**, then enable Soletrando in **System Settings → Privacy & Security → Accessibility**.
+
+Use **Shortcut → Change shortcut** to choose the key combination. The macOS menu bar microphone turns green while listening and red if the engine is offline. Use **Open Soletrando** to return to the window and **Quit Soletrando** to stop the app and the local engine. **Start when I sign in** registers the app in macOS Login Items. Preferences, models, and logs are in `~/Library/Application Support/Soletrando`.
+
+To build the app locally with Rust and the Xcode Command Line Tools, run the packaging script. It writes the app and ZIP to `dist/`.
+
+```sh
+bash scripts/package-macos.sh
+```
+
+## Run on Linux
+
+```sh
+cargo run --locked
+```
+
+The app uses `pw-dump` and `pw-record` from the desktop's PipeWire tools for microphone discovery and capture. Local inference needs a CPU with AVX2, FMA, F16C, BMI2, and SSE4.2. Voice selects its compute device on the engine host. The local installer downloads and verifies pinned iii and Voice binaries in the user's data directory. Whisper is in the Voice binary.
+
+```text
+Choose an engine -> Test microphone -> Confirm language
+                 -> Prepare model -> First dictation -> Desktop settings
+```
+
+After **Finish setup**, Soletrando opens Desktop Settings. Later launches open the same window and reconnect to the saved engine in the background. If the engine is offline, use **General → Reconnect** or **Change engine** to update its address.
+
+The local engine listens on `127.0.0.1`. It runs while the app is open. **Start when I sign in** opens the app and restores the saved connection on the next desktop login. The app stores preferences and optional dictation history in `$XDG_CONFIG_HOME/soletrando` and the runtime, models, and logs in `$XDG_DATA_HOME/soletrando`, with the standard XDG fallback directories.
+
+On a Linux desktop with a system tray, **Close** minimizes the window and keeps the session running. Use **Open Soletrando** in the microphone icon menu to return to the window. Use **Quit Soletrando** to stop the app and any engine and Voice processes it started. Closing the window exits the app when the desktop has no system tray.
+
+## Connect to a remote engine
+
+Enter an IP address or hostname in **Address** and the iii listener port in **Port**. The default port is `49134`. For a TLS endpoint, include `wss://` in the address. The engine needs Voice 0.3.0 or newer, with the Whisper backend selected and the Voice APIs accessible without a client token. The operator controls the model. The app saves the endpoint and reconnects when it opens again.
+
+## Dictate
+
+Select **Hold to talk** or **Press to toggle** in **Shortcut → Activation mode**. Hold the shortcut while speaking and release it to stop, or press it once to start and again to stop. Soletrando inserts recognized phrases during the recording and finishes processing any pending audio when you stop.
+
+**Enable global shortcut** registers `Ctrl+Shift+Space` on X11 and macOS if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
+
+**General → Show indicator** controls the floating indicator. The green waveform rises with speech, settles during pauses, and disappears when capture ends. A stationary red trace briefly signals an offline engine when you try to dictate. The indicator uses a non-focusable surface on X11 and Wayland compositors with layer-shell. On GNOME Wayland it uses XWayland.
+
+Use the global shortcut in **Test field** to check text insertion. **Test** records a sample and shows the result under **Last transcription**. Turn on **Keep dictation history** in **History** to save future dictations on this computer.
+
+## Verify
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+To run the integration test with the real engine and worker, set `SOLETRANDO_TEST_WAV` to a short 16 kHz mono PCM16 WAV that contains speech in Portuguese. The test downloads the release binaries and Whisper Tiny in an isolated directory.
+
+```sh
+SOLETRANDO_TEST_WAV=/path/to/sample.wav cargo test --locked published_voice_installs_and_transcribes_through_iii -- --ignored
+```
+
+After starting Soletrando in a graphical Wayland session, test the portal identity without assigning a key.
+
+```sh
+cargo test --locked portal_accepts_soletrando_application_id -- --ignored
+```

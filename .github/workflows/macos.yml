@@ -1,0 +1,36 @@
+name: macOS app
+
+on:
+  push:
+    branches: [feat/macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Rust
+        run: rustup update stable && rustup default stable
+      - name: Test
+        run: cargo test --locked --release --target ${{ matrix.target }}
+      - name: Package
+        run: bash scripts/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Soletrando-${{ matrix.target }}
+          path: dist/${{ matrix.target }}/Soletrando-${{ matrix.target }}.zip
+          if-no-files-found: error

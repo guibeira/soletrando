@@ -1,0 +1,886 @@
+use gpui::{Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use gpui_kit::component::{input::Input, switch::Switch};
+
+use super::screens::{labeled, language_name, stack};
+use super::{RemoteForm, Setup};
+use crate::engine::saved_endpoint_fields;
+use crate::settings::{EnginePreference, Preferences, ShortcutMode, default_recording_limit};
+use crate::ui::{Button, ButtonStyle, Field, Progress, panel, theme};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum SettingsSection {
+    General,
+    Shortcut,
+    Microphone,
+    Transcription,
+    TextInput,
+    History,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 7] = [
+        Self::General,
+        Self::Shortcut,
+        Self::Microphone,
+        Self::Transcription,
+        Self::TextInput,
+        Self::History,
+        Self::About,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Shortcut => "Shortcut",
+            Self::Microphone => "Microphone",
+            Self::Transcription => "Transcription",
+            Self::TextInput => "Text input",
+            Self::History => "History",
+            Self::About => "About",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::General => "Manage how Soletrando starts and where it processes your voice.",
+            Self::Shortcut => "Choose how to start and stop dictation.",
+            Self::Microphone => "Choose a microphone and check its input level.",
+            Self::Transcription => "Manage the speech language and recognition model.",
+            Self::TextInput => "Choose how dictated text appears in the focused app.",
+            Self::History => "Find or delete dictations saved on this computer.",
+            Self::About => "View the installed version and speech backend.",
+        }
+    }
+}
+
+impl Setup {
+    pub(super) fn desktop_settings(&self, cx: &mut Context<Self>) -> Div {
+        let section = self.settings_section;
+        let body = match section {
+            SettingsSection::General => self.general_settings(cx),
+            SettingsSection::Shortcut => self.shortcut_settings(cx),
+            SettingsSection::Microphone => self.microphone_settings(cx),
+            SettingsSection::Transcription => self.transcription_settings(cx),
+            SettingsSection::TextInput => self.text_input_settings(cx),
+            SettingsSection::History => self.history_settings(cx),
+            SettingsSection::About => self.about_settings(),
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.settings_navigation(cx))
+            .child(
+                div().min_w_0().min_h_0().flex_1().flex().flex_col().child(
+                    div()
+                        .id(section.title())
+                        .overflow_y_scroll()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(32.))
+                        .py(px(28.))
+                        .child(
+                            stack()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(24.))
+                                                .line_height(px(30.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(section.title()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(rgb(theme::SECONDARY))
+                                                .child(section.description()),
+                                        ),
+                                )
+                                .children(self.error.as_ref().map(|error| {
+                                    panel().text_color(rgb(theme::WARNING)).child(error.clone())
+                                }))
+                                .children(
+                                    self.progress
+                                        .filter(|_| {
+                                            !self.connecting || section == SettingsSection::General
+                                        })
+                                        .map(|progress| {
+                                            panel().child(Progress {
+                                                label: progress.label,
+                                                completed: progress.completed,
+                                                total: progress.total,
+                                            })
+                                        }),
+                                )
+                                .child(body),
+                        ),
+                ),
+            )
+    }
+
+    fn busy(&self) -> bool {
+        self.capture.is_some() || self.job.is_some()
+    }
+
+    fn settings_navigation(&self, cx: &mut Context<Self>) -> Div {
+        let online = self.engine_online();
+        let ready = self
+            .doctor
+            .as_ref()
+            .is_some_and(|doctor| doctor.stt.installed && doctor.stt.problem.is_none());
+        let (title, color) = if self.capture.is_some() {
+            ("Listening", theme::RECORDING)
+        } else if self.progress.is_some_and(|progress| {
+            matches!(progress.label, "Transcribing" | "Finishing dictation")
+        }) {
+            ("Transcribing", theme::MUTED)
+        } else if self.connecting {
+            ("Connecting to engine", theme::MUTED)
+        } else if !online {
+            ("Engine offline", theme::WARNING)
+        } else if ready && self.shortcut.is_some() {
+            ("Ready to dictate", theme::SUCCESS)
+        } else if ready {
+            ("Shortcut not set", theme::MUTED)
+        } else {
+            ("Model needs attention", theme::WARNING)
+        };
+        let detail = if self.connecting {
+            "Restoring connection"
+        } else if !online {
+            "Reconnect in General"
+        } else {
+            self.shortcut
+                .as_deref()
+                .unwrap_or(if self.shortcut_task.is_some() {
+                    "Waiting for desktop…"
+                } else {
+                    "Open Shortcut to configure"
+                })
+        };
+        div()
+            .w(px(225.))
+            .flex_shrink_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .border_r_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::SURFACE))
+            .px(px(12.))
+            .py(px(16.))
+            .child(
+                div()
+                    .id("settings-navigation")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                panel()
+                                    .p(px(12.))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .size(px(8.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(rgb(color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .line_height(px(18.))
+                                            .child(labeled(title, detail.to_owned())),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(12.))
+                                    .px(px(10.))
+                                    .text_size(px(theme::SMALL))
+                                    .text_color(rgb(theme::MUTED))
+                                    .child("SETTINGS"),
+                            )
+                            .children(SettingsSection::ALL.map(|section| {
+                                let active = self.settings_section == section;
+                                div()
+                                    .id(section.title())
+                                    .h(px(36.))
+                                    .px(px(12.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(8.))
+                                    .text_color(rgb(if active {
+                                        theme::TEXT
+                                    } else {
+                                        theme::SECONDARY
+                                    }))
+                                    .when(active, |row| row.bg(rgb(theme::SELECTED)))
+                                    .when(!active && self.capture.is_none(), |row| {
+                                        row.tab_index(0)
+                                            .cursor_pointer()
+                                            .hover(|row| row.bg(rgb(theme::RAISED)))
+                                            .focus(|row| {
+                                                row.border_1().border_color(rgb(theme::MUTED))
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if this.capture.is_none() {
+                                                    this.settings_section = section;
+                                                    this.confirm_clear_history = false;
+                                                    this.error = None;
+                                                    if section == SettingsSection::Microphone
+                                                        && this.microphones.is_empty()
+                                                    {
+                                                        this.refresh_microphones(window, cx);
+                                                    }
+                                                    cx.notify();
+                                                }
+                                            }))
+                                    })
+                                    .child(section.title())
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .text_size(px(theme::SMALL))
+                    .text_color(rgb(theme::MUTED))
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"), " · whisper.cpp")),
+            )
+    }
+
+    fn general_settings(&self, cx: &mut Context<Self>) -> Div {
+        let target = match self.preferences.as_ref().map(|saved| &saved.engine) {
+            Some(EnginePreference::Local) => "This computer",
+            Some(EnginePreference::Remote { address }) => address,
+            None => "No saved engine",
+        };
+        let mut engine = panel()
+            .child(labeled("Speech engine", target.to_owned()))
+            .children(
+                self.connection_error
+                    .as_ref()
+                    .map(|error| div().text_color(rgb(theme::WARNING)).child(error.clone())),
+            )
+            .when(self.engine.is_some(), |section| {
+                section.child(labeled(
+                    "Active model",
+                    self.doctor
+                        .as_ref()
+                        .map_or("Unknown", |doctor| &doctor.stt.model)
+                        .to_owned(),
+                ))
+            });
+        if !self.busy() {
+            engine = engine.child(
+                div().flex().gap(px(8.)).flex_wrap().children(
+                    [
+                        Button::new("reconnect", "Reconnect", ButtonStyle::Secondary).on_click(
+                            cx.listener(|this, _, window, cx| this.restore_engine(window, cx)),
+                        ),
+                        Button::new(
+                            "edit-engine",
+                            if self.engine_form.is_some() {
+                                "Close connection settings"
+                            } else {
+                                "Change engine"
+                            },
+                            ButtonStyle::Secondary,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_engine_form(window, cx)),
+                        ),
+                    ]
+                    .map(|button| div().w(px(210.)).child(button)),
+                ),
+            );
+        }
+        stack()
+            .child(engine)
+            .children(self.engine_form.as_ref().map(|form| {
+                panel()
+                    .child(labeled(
+                        "Connect another computer",
+                        "Enter the address and port of an iii engine running Voice.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(16.))
+                            .child(div().flex_1().min_w_0().child(Field {
+                                label: "Address",
+                                hint: "IP address or hostname.",
+                                input: form.address.clone(),
+                            }))
+                            .child(div().w(px(118.)).child(Field {
+                                label: "Port",
+                                hint: "Default is 49134.",
+                                input: form.port.clone(),
+                            })),
+                    )
+                    .when(!self.busy(), |section| {
+                        section.child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .flex_wrap()
+                                .child(
+                                    div().w(px(180.)).child(
+                                        Button::new(
+                                            "save-engine",
+                                            "Connect engine",
+                                            ButtonStyle::Primary,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.connect_remote(window, cx)
+                                            }),
+                                        ),
+                                    ),
+                                )
+                                .when(
+                                    !self.engine.as_ref().is_some_and(|engine| engine.is_local()),
+                                    |row| {
+                                        row.child(
+                                            div().w(px(180.)).child(
+                                                Button::new(
+                                                    "switch-to-local",
+                                                    "Set up locally",
+                                                    ButtonStyle::Secondary,
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.connect_local(window, cx)
+                                                })),
+                                            ),
+                                        )
+                                    },
+                                ),
+                        )
+                    })
+            }))
+            .child(self.autostart_panel(cx))
+            .child(
+                panel()
+                    .child(labeled(
+                        "Floating indicator",
+                        "Follows your voice as you dictate.",
+                    ))
+                    .child(self.setting_switch(
+                        "indicator",
+                        "Show indicator",
+                        "Show while listening or when a dictation attempt fails to reach the engine.",
+                        |saved| saved.show_indicator,
+                        |saved, enabled| saved.show_indicator = enabled,
+                        cx,
+                    )),
+            )
+    }
+
+    fn toggle_engine_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine_form.take().is_none() {
+            let form = RemoteForm::new(window, cx);
+            if let Some(EnginePreference::Remote { address }) =
+                self.preferences.as_ref().map(|saved| &saved.engine)
+                && let Ok((host, port)) = saved_endpoint_fields(address)
+            {
+                form.address
+                    .update(cx, |input, cx| input.set_value(host, window, cx));
+                form.port.update(cx, |input, cx| {
+                    input.set_value(port.to_string(), window, cx)
+                });
+            }
+            self.engine_form = Some(form);
+        }
+        cx.notify();
+    }
+
+    fn shortcut_settings(&self, cx: &mut Context<Self>) -> Div {
+        let mut enable = Button::new(
+            "enable-global-shortcut",
+            if self.shortcut_task.is_some() {
+                "Waiting for desktop…"
+            } else {
+                "Enable global shortcut"
+            },
+            ButtonStyle::Primary,
+        );
+        if self.shortcut_task.is_none() && !self.busy() {
+            enable = enable
+                .on_click(cx.listener(|this, _, window, cx| this.enable_shortcut(window, cx)));
+        }
+        stack()
+            .child(
+                panel()
+                    .child(labeled(
+                        "Microphone shortcut",
+                        "Focus a text field in another app, then use your shortcut to dictate.",
+                    ))
+                    .child(if let Some(shortcut) = &self.shortcut {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER))
+                                    .bg(rgb(theme::RAISED))
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .child(shortcut.clone()),
+                            )
+                            .when(!self.busy() && self.configure_shortcut.is_some(), |row| {
+                                row.child(
+                                    div().w(px(184.)).child(
+                                        Button::new(
+                                            "change-shortcut",
+                                            "Change shortcut",
+                                            ButtonStyle::Secondary,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                if let Some(configure) = &this.configure_shortcut
+                                                    && configure.send(()).is_err()
+                                                {
+                                                    this.error = Some(
+                                                        "The desktop shortcut session closed."
+                                                            .into(),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
+                                    ),
+                                )
+                            })
+                    } else {
+                        div().w(px(224.)).child(enable)
+                    })
+                    .when(self.preferences.is_some(), |card| {
+                        card.when(
+                            self.job.is_none() && (self.capture.is_none() || !self.capture_global),
+                            |card| card.child(self.capture_button("Test", "Stop test", cx)),
+                        )
+                        .child(Field {
+                            label: "Test field",
+                            hint: "Use your global shortcut to type in this field.",
+                            input: self.shortcut_test.clone(),
+                        })
+                    })
+                    .children(self.recording("Speak to test dictation")),
+            )
+            .child(
+                panel()
+                    .child(labeled(
+                        "Activation mode",
+                        "Choose what happens when you use the shortcut.",
+                    ))
+                    .children(
+                        [
+                            (
+                                "hold-to-talk",
+                                "Hold to talk",
+                                "Hold the shortcut while speaking. Release it to stop.",
+                                ShortcutMode::Hold,
+                            ),
+                            (
+                                "press-to-toggle",
+                                "Press to toggle",
+                                "Press once to start listening. Press again to stop.",
+                                ShortcutMode::Toggle,
+                            ),
+                        ]
+                        .map(|(id, title, detail, mode)| {
+                            let selected = self.shortcut_mode() == mode;
+                            let mut select = Button::new(
+                                id,
+                                if selected { "Selected" } else { "Select" },
+                                if selected {
+                                    ButtonStyle::Primary
+                                } else {
+                                    ButtonStyle::Secondary
+                                },
+                            );
+                            if !selected && !self.busy() {
+                                select = select.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_shortcut_mode(mode, cx)
+                                }));
+                            }
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER))
+                                .when(selected, |row| row.bg(rgb(theme::SELECTED)))
+                                .p(px(14.))
+                                .child(labeled(title, detail))
+                                .child(div().w(px(106.)).flex_shrink_0().child(select))
+                        }),
+                    ),
+            )
+            .child(
+                panel()
+                    .child(labeled(
+                        "Behavior",
+                        "Set the maximum recording time. Press Esc here to discard pending audio.",
+                    ))
+                    .child(div().flex().gap(px(8.)).children(
+                        [(30, "30 seconds"), (60, "1 minute"), (120, "2 minutes")].map(
+                            |(limit, label)| {
+                                let selected = self
+                                    .preferences
+                                    .as_ref()
+                                    .map_or_else(default_recording_limit, |saved| {
+                                        saved.recording_limit
+                                    })
+                                    == limit;
+                                let mut button = Button::new(
+                                    SharedString::from(label),
+                                    label,
+                                    if selected {
+                                        ButtonStyle::Primary
+                                    } else {
+                                        ButtonStyle::Secondary
+                                    },
+                                );
+                                if !self.busy() {
+                                    button = button.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.update_settings(
+                                            |saved| saved.recording_limit = limit,
+                                            cx,
+                                        )
+                                    }));
+                                }
+                                div().flex_1().child(button)
+                            },
+                        ),
+                    )),
+            )
+            .when(!self.transcript.is_empty(), |body| {
+                body.child(panel().child(labeled("Last transcription", self.transcript.clone())))
+            })
+    }
+
+    fn microphone_settings(&self, cx: &mut Context<Self>) -> Div {
+        stack()
+            .child(
+                panel()
+                    .child(labeled(
+                        "Input device",
+                        "Soletrando records from this device.",
+                    ))
+                    .children(self.microphones.iter().map(|mic| {
+                        let id = mic.id.clone();
+                        let style = if id == self.microphone {
+                            ButtonStyle::Primary
+                        } else {
+                            ButtonStyle::Secondary
+                        };
+                        let mut choice = Button::new(
+                            SharedString::from(format!(
+                                "desktop-mic-{}",
+                                id.as_deref().unwrap_or("default")
+                            )),
+                            mic.label.clone(),
+                            style,
+                        );
+                        if !self.busy() {
+                            choice = choice.on_click(cx.listener(move |this, _, _, cx| {
+                                this.change_microphone(id.clone(), cx)
+                            }));
+                        }
+                        choice
+                    }))
+                    .when(!self.busy(), |card| {
+                        card.child(
+                            div().w(px(180.)).child(
+                                Button::new(
+                                    "refresh-devices",
+                                    "Refresh devices",
+                                    ButtonStyle::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.refresh_microphones(window, cx),
+                                )),
+                            ),
+                        )
+                    }),
+            )
+            .child(
+                panel()
+                    .child(labeled(
+                        "Input level",
+                        "Speak normally to test the microphone.",
+                    ))
+                    .children(self.recording("Speak to check the input level"))
+                    .when(self.microphone_tested, |card| {
+                        card.child(
+                            div()
+                                .text_color(rgb(theme::SUCCESS))
+                                .child("Good input level"),
+                        )
+                    })
+                    .when(self.job.is_none(), |card| {
+                        card.child(self.capture_button("Test microphone", "Stop test", cx))
+                    }),
+            )
+    }
+
+    fn transcription_settings(&self, cx: &mut Context<Self>) -> Div {
+        let language = if self.language == "auto" {
+            "Automatic".into()
+        } else {
+            language_name(&self.language)
+        };
+        let mut speech = panel().child(labeled("Speech language", language));
+        if !self.busy() {
+            speech = speech
+                .child(Field {
+                    label: "Language code",
+                    hint: "For example, en for English or pt for Portuguese.",
+                    input: self.manual_language.clone(),
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(
+                            div().w(px(166.)).child(
+                                Button::new("save-language", "Save language", ButtonStyle::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let language =
+                                            this.manual_language.read(cx).value().to_string();
+                                        this.save_speech_language(language, cx);
+                                    })),
+                            ),
+                        )
+                        .child(
+                            div().w(px(194.)).child(
+                                Button::new(
+                                    "auto-language",
+                                    "Detect automatically",
+                                    ButtonStyle::Secondary,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.save_speech_language("auto".into(), cx),
+                                )),
+                            ),
+                        ),
+                );
+        }
+        let local = self.engine.as_ref().is_some_and(|engine| engine.is_local());
+        let model = self
+            .doctor
+            .as_ref()
+            .map_or(self.model.as_str(), |doctor| doctor.stt.model.as_str());
+        stack()
+            .child(
+                panel()
+                    .child(labeled("Recognition model", model.to_owned()))
+                    .children(
+                        self.doctor
+                            .as_ref()
+                            .and_then(|doctor| doctor.stt.whisper_device.clone())
+                            .map(|device| labeled("Processing device", device)),
+                    )
+                    .when(self.engine.is_some() && !local, |card| {
+                        card.child("The remote engine administrator selects the active model.")
+                    }),
+            )
+            .when(local, |body| {
+                body.child(self.models(cx))
+                    .when(!self.busy() && !self.model.is_empty(), |this| {
+                        this.child(
+                            div().w(px(180.)).child(
+                                Button::new(
+                                    "apply-model",
+                                    "Use selected model",
+                                    ButtonStyle::Primary,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.prepare_model(window, cx)
+                                    }),
+                                ),
+                            ),
+                        )
+                    })
+            })
+            .child(speech)
+    }
+
+    fn text_input_settings(&self, cx: &mut Context<Self>) -> Div {
+        stack()
+            .child(panel().child(labeled(
+                "How text is inserted",
+                "Soletrando types into the focused text field and leaves your clipboard intact.",
+            )))
+            .children({
+                #[cfg(target_os = "macos")]
+                let permissions = Some(panel()
+                    .child(labeled(
+                        "Accessibility",
+                        "Allow Soletrando to type in other apps from System Settings.",
+                    ))
+                    .child(Button::new("accessibility-permission", "Grant access", ButtonStyle::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let trusted = crate::macos::request_accessibility();
+                            this.error = (!trusted).then(|| "Allow Soletrando in System Settings → Privacy & Security → Accessibility.".into());
+                            cx.notify();
+                        }))));
+                #[cfg(not(target_os = "macos"))]
+                let permissions = None::<Div>;
+                permissions
+            })
+            .child(
+                panel()
+                    .child(labeled(
+                        "Formatting",
+                        "Adjust the text before it is inserted.",
+                    ))
+                    .child(self.setting_switch(
+                        "capitalize-text",
+                        "Capitalize first letter",
+                        "Start the transcription with a capital letter.",
+                        |saved| saved.capitalize_text,
+                        |saved, enabled| saved.capitalize_text = enabled,
+                        cx,
+                    ))
+                    .child(self.setting_switch(
+                        "leading-space",
+                        "Space before text",
+                        "Add a space before inserting the transcription.",
+                        |saved| saved.leading_space,
+                        |saved, enabled| saved.leading_space = enabled,
+                        cx,
+                    )),
+            )
+    }
+
+    fn history_settings(&self, cx: &mut Context<Self>) -> Div {
+        let query = self.history_search.read(cx).value().to_lowercase();
+        let mut entries = self
+            .history
+            .iter()
+            .filter(|text| text.to_lowercase().contains(&query))
+            .peekable();
+        let empty = entries.peek().is_none();
+        stack()
+            .child(panel().child(self.setting_switch(
+                "history-enabled",
+                "Keep dictation history",
+                "Save future dictations on this computer.",
+                |saved| saved.history_enabled,
+                |saved, enabled| saved.history_enabled = enabled,
+                cx,
+            )))
+            .child(
+                panel()
+                    .child(Input::new(&self.history_search))
+                    .when(!self.history.is_empty(), |card| {
+                        let label = if self.confirm_clear_history {
+                            "Confirm clear all"
+                        } else {
+                            "Clear all"
+                        };
+                        card.child(div().w(px(160.)).child(
+                            Button::new("clear-history", label, ButtonStyle::Secondary).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if this.confirm_clear_history {
+                                        match this.paths.save_history(&[]) {
+                                            Ok(()) => {
+                                                this.history.clear();
+                                                this.error = None;
+                                            }
+                                            Err(error) => this.error = Some(format!("{error:#}")),
+                                        }
+                                    }
+                                    this.confirm_clear_history = !this.confirm_clear_history;
+                                    cx.notify();
+                                }),
+                            ),
+                        ))
+                    })
+                    .when(empty, |card| {
+                        card.child(if self.history.is_empty() {
+                            "No saved dictations yet."
+                        } else {
+                            "No matching dictations."
+                        })
+                    }),
+            )
+            .children(entries.map(|text| panel().child(text.clone())))
+    }
+
+    fn about_settings(&self) -> Div {
+        stack().child(
+            panel()
+                .child(labeled(
+                    "Soletrando",
+                    concat!("Version ", env!("CARGO_PKG_VERSION")),
+                ))
+                .child(labeled("Speech backend", "Voice Worker · whisper.cpp"))
+                .child(labeled("Desktop platform", std::env::consts::OS)),
+        )
+    }
+
+    fn setting_switch(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        detail: &'static str,
+        value: fn(&Preferences) -> bool,
+        update: fn(&mut Preferences, bool),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let switch = Switch::new(id)
+            .accessibility_label(label)
+            .checked(self.preferences.as_ref().is_some_and(value))
+            .on_click(cx.listener(move |this, checked, _, cx| {
+                this.update_settings(|saved| update(saved, *checked), cx)
+            }));
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(labeled(label, detail))
+            .child(switch)
+    }
+
+    fn update_settings(&mut self, update: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
+        self.error = self
+            .save_preferences(update)
+            .err()
+            .map(|error| format!("{error:#}"));
+        if self.overlay_is_visible()
+            && self
+                .preferences
+                .as_ref()
+                .is_some_and(|saved| !saved.show_indicator)
+        {
+            self.overlay_timer = None;
+            self.close_overlay(cx);
+        }
+        cx.notify();
+    }
+}
