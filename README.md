@@ -4,7 +4,9 @@ Soletrando is a GPUI Kit desktop client for dictation through an iii engine that
 
 ## Install on macOS
 
-Extract the matching `Soletrando-*-apple-darwin.zip` from the **macOS app** GitHub Actions run, move `Soletrando.app` to Applications, and open it. Choose `aarch64` for Apple Silicon or `x86_64` for Intel. The test package uses ad hoc signing. If macOS blocks the first launch, open **System Settings → Privacy & Security** and select **Open Anyway** for Soletrando.
+Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successful run for `feat/macos` and download the artifact for your Mac. Choose `Soletrando-aarch64-apple-darwin` for Apple Silicon or `Soletrando-x86_64-apple-darwin` for Intel. [macOS app builds](https://github.com/guibeira/soletrando/actions/workflows/macos.yml?query=branch%3Afeat%2Fmacos)
+
+Extract the app ZIP inside the artifact, move `Soletrando.app` to Applications, and open it. The test package uses ad hoc signing. If macOS blocks the first launch, open **System Settings → Privacy & Security** and select **Open Anyway** for Soletrando.
 
 Choose **Set up locally** to install iii and Voice, or **Connect to another computer** to use an engine by address and port. Approve microphone access on the first recording. Before dictating into other apps, select **Text input → Grant access**, then enable Soletrando in **System Settings → Privacy & Security → Accessibility**.
 
@@ -13,6 +15,8 @@ Use **Shortcut → Change shortcut** to choose the key combination. The macOS me
 To build the app locally with Rust and the Xcode Command Line Tools, run the packaging script. It writes the app and ZIP to `dist/`.
 
 ```sh
+git clone --branch feat/macos --single-branch https://github.com/guibeira/soletrando.git
+cd soletrando
 bash scripts/package-macos.sh
 ```
 
