@@ -1,6 +1,5 @@
 mod desktop_settings;
 mod flow;
-mod live;
 mod overlay;
 mod screens;
 
@@ -129,7 +128,6 @@ pub(crate) struct Setup {
     overlay_timer: Option<Task<()>>,
     capture_global: bool,
     dictating: bool,
-    live_dictation: Option<live::LiveDictation>,
     preferences: Option<Preferences>,
     settings_section: SettingsSection,
     engine_form: Option<RemoteForm>,
@@ -236,7 +234,6 @@ impl Setup {
             overlay_timer: None,
             capture_global: false,
             dictating: false,
-            live_dictation: None,
             preferences,
             settings_section: SettingsSection::Shortcut,
             engine_form: None,
