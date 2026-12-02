@@ -411,6 +411,7 @@ impl Setup {
     pub(super) fn recording(&self, hint: &'static str) -> Option<RecordingIndicator> {
         self.capture
             .as_ref()
+            .filter(|capture| capture.is_active())
             .map(|capture| RecordingIndicator::Listening {
                 elapsed: capture.elapsed(),
                 levels: self.meter,

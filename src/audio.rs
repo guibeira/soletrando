@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 #[cfg(target_os = "linux")]
 use serde_json::Value;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 #[cfg(target_os = "linux")]
 use tokio::{
@@ -220,7 +220,7 @@ impl MicrophoneInput {
 }
 
 pub(crate) struct Capture {
-    stop: oneshot::Sender<()>,
+    stop: Option<oneshot::Sender<()>>,
     result: JoinHandle<Result<Audio>>,
     level: Arc<AtomicU8>,
     voice: watch::Receiver<VoiceHistory>,
@@ -228,12 +228,7 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    pub(crate) fn start(
-        runtime: &Handle,
-        microphone: Option<&str>,
-        seconds: u32,
-        live_audio: Option<mpsc::UnboundedSender<Audio>>,
-    ) -> Result<Self> {
+    pub(crate) fn start(runtime: &Handle, microphone: Option<&str>, seconds: u32) -> Result<Self> {
         let _guard = runtime.enter();
         let limit = (RATE * seconds) as usize;
         let mut input = MicrophoneInput::start(microphone, limit)?;
@@ -257,9 +252,6 @@ impl Capture {
                 let count = count.min(limit * 2 - bytes.len());
                 bytes.extend_from_slice(&chunk[..count]);
                 let frame = &bytes[from..bytes.len() & !1];
-                if let Some(sender) = &live_audio && !frame.is_empty() {
-                    let _ = sender.send(Audio(frame.to_vec()));
-                }
                 let peak = voice_meter.observe(frame);
                 voice_levels.send_replace(voice_meter.history);
                 meter.store((peak / 550).min(22) as u8, Ordering::Relaxed);
@@ -270,7 +262,7 @@ impl Capture {
             Ok(Audio(bytes))
         });
         Ok(Self {
-            stop,
+            stop: Some(stop),
             result,
             level,
             voice,
@@ -288,12 +280,18 @@ impl Capture {
     pub(crate) fn elapsed(&self) -> Duration {
         self.start.elapsed()
     }
-    pub(crate) fn is_finished(&self) -> bool {
-        self.result.is_finished()
+    pub(crate) fn is_active(&self) -> bool {
+        self.stop.is_some() && !self.result.is_finished()
     }
 
-    pub(crate) async fn finish(self) -> Result<Audio> {
-        let _ = self.stop.send(());
+    pub(crate) fn request_stop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+
+    pub(crate) async fn finish(mut self) -> Result<Audio> {
+        self.request_stop();
         self.result.await.context("The microphone task stopped")?
     }
 }

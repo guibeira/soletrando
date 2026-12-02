@@ -7,7 +7,7 @@ use gpui::{ClipboardItem, Context, Window};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::{Page, SettingsSection, Setup, live::LiveDictation};
+use super::{Page, SettingsSection, Setup};
 use crate::audio::{self, Capture, Microphone};
 use crate::engine::{Catalog, Doctor, ProgressUpdate, Voice, endpoint, saved_endpoint_fields};
 use crate::settings::{EnginePreference, Preferences, ShortcutMode, default_recording_limit};
@@ -220,7 +220,6 @@ impl Setup {
                         if !online && this.dictating {
                             this.capture = None;
                             this.capture_task = None;
-                            this.live_dictation = None;
                             this.job = None;
                             this.progress = None;
                             this.dictating = false;
@@ -243,7 +242,7 @@ impl Setup {
             use crate::tray::{self, Status};
             let status = if self.preferences.is_some() && !self.engine_online() {
                 Status::EngineOffline
-            } else if self.capture.is_some() {
+            } else if self.capture.as_ref().is_some_and(Capture::is_active) {
                 Status::Listening
             } else {
                 Status::Ready
@@ -507,14 +506,7 @@ impl Setup {
         self.close_overlay(cx);
         self.capture_global = insert_text;
         self.meter.fill(0);
-        let (sender, receiver) = if insert_text {
-            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-            (Some(sender), Some(receiver))
-        } else {
-            (None, None)
-        };
-        let capture = match Capture::start(&self.runtime, self.microphone.as_deref(), limit, sender)
-        {
+        let capture = match Capture::start(&self.runtime, self.microphone.as_deref(), limit) {
             Ok(capture) => capture,
             Err(error) => {
                 self.error = Some(format!("{error:#}"));
@@ -522,20 +514,6 @@ impl Setup {
                 return;
             }
         };
-        self.live_dictation = receiver.zip(self.engine.clone()).map(|(audio, engine)| {
-            LiveDictation::start(
-                &self.runtime,
-                audio,
-                engine,
-                self.language.clone(),
-                self.preferences
-                    .as_ref()
-                    .is_some_and(|saved| saved.capitalize_text),
-                self.preferences
-                    .as_ref()
-                    .is_some_and(|saved| saved.leading_space),
-            )
-        });
         self.capture = Some(capture);
         self.dictating = dictating;
         self.update_tray(cx);
@@ -561,13 +539,19 @@ impl Setup {
             loop {
                 timer.timer(capture_interval).await;
                 let active = view.update_in(cx, |this, window, cx| {
-                    let Some(capture) = &this.capture else {
+                    let Some(capture) = &mut this.capture else {
                         return false;
                     };
-                    if capture.is_finished()
+                    if !capture.is_active()
                         || capture.elapsed() >= Duration::from_secs(u64::from(limit) + 2)
                     {
-                        if let Some(capture) = this.capture.take() {
+                        if insert_text {
+                            // Keep the bounded recording until the shortcut explicitly stops dictation.
+                            capture.request_stop();
+                            this.close_overlay(cx);
+                            this.update_tray(cx);
+                            cx.notify();
+                        } else if let Some(capture) = this.capture.take() {
                             this.finish_capture(capture, insert_text, window, cx);
                         }
                         return false;
@@ -579,13 +563,8 @@ impl Setup {
                         cx.notify();
                     }
                     if dictating {
-                        this.show_overlay(
-                            FloatingIndicator::Listening {
-                                history: capture.voice_history(),
-                            },
-                            window,
-                            cx,
-                        );
+                        let history = capture.voice_history();
+                        this.show_overlay(FloatingIndicator::Listening { history }, window, cx);
                     }
                     true
                 });
@@ -608,16 +587,7 @@ impl Setup {
         self.update_tray(cx);
         if self.dictating && !self.engine_online() {
             self.dictating = false;
-            self.live_dictation = None;
             self.show_engine_offline(window, cx);
-            return;
-        }
-        if let Some(live) = self.live_dictation.take() {
-            self.run("Finishing dictation", window, cx, move |_| async move {
-                capture.finish().await?;
-                let (text, doctor, insertion) = live.finish().await?;
-                Ok(Outcome::Dictated(text, doctor, Some(insertion)))
-            });
             return;
         }
         let mic_test = matches!(self.page, Page::Microphone)
@@ -656,14 +626,31 @@ impl Setup {
                     .preferences
                     .as_ref()
                     .is_some_and(|saved| saved.capitalize_text);
+                let leading_space = self
+                    .preferences
+                    .as_ref()
+                    .is_some_and(|saved| saved.leading_space);
                 self.run("Transcribing", window, cx, move |_| async move {
-                    let (mut text, doctor) = engine
+                    let (text, doctor) = engine
                         .transcribe(capture.finish().await?, &language)
                         .await?;
+                    let mut text = text.trim().to_owned();
                     if capitalize && let Some(first) = text.chars().next() {
                         text.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
                     }
-                    Ok(Outcome::Dictated(text, doctor, None))
+                    let insertion = if insert_text {
+                        let formatted;
+                        let text_to_insert = if leading_space {
+                            formatted = format!(" {text}");
+                            &formatted
+                        } else {
+                            &text
+                        };
+                        Some(crate::typing::insert(text_to_insert).await)
+                    } else {
+                        None
+                    };
+                    Ok(Outcome::Dictated(text, doctor, insertion))
                 });
             }
             _ => {}
@@ -810,7 +797,6 @@ impl Setup {
         }
         if self.capture.take().is_some() {
             self.capture_task = None;
-            self.live_dictation = None;
             self.dictating = false;
             self.update_tray(cx);
             self.close_overlay(cx);

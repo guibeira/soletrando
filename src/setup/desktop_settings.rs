@@ -132,11 +132,16 @@ impl Setup {
             .doctor
             .as_ref()
             .is_some_and(|doctor| doctor.stt.installed && doctor.stt.problem.is_none());
-        let (title, color) = if self.capture.is_some() {
-            ("Listening", theme::RECORDING)
-        } else if self.progress.is_some_and(|progress| {
-            matches!(progress.label, "Transcribing" | "Finishing dictation")
-        }) {
+        let (title, color) = if let Some(capture) = &self.capture {
+            if capture.is_active() {
+                ("Listening", theme::RECORDING)
+            } else {
+                ("Recording stopped", theme::MUTED)
+            }
+        } else if self
+            .progress
+            .is_some_and(|progress| progress.label == "Transcribing")
+        {
             ("Transcribing", theme::MUTED)
         } else if self.connecting {
             ("Connecting to engine", theme::MUTED)
@@ -153,6 +158,15 @@ impl Setup {
             "Restoring connection"
         } else if !online {
             "Reconnect in General"
+        } else if self
+            .capture
+            .as_ref()
+            .is_some_and(|capture| !capture.is_active())
+        {
+            match self.shortcut_mode() {
+                ShortcutMode::Hold => "Release the shortcut to transcribe",
+                ShortcutMode::Toggle => "Press the shortcut again to transcribe",
+            }
         } else {
             self.shortcut
                 .as_deref()

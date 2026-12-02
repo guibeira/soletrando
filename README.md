@@ -4,7 +4,7 @@ Soletrando is a GPUI Kit desktop client for dictation through an iii engine that
 
 ## Install on macOS
 
-Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successful run for `feat/macos` and download the artifact for your Mac. Choose `Soletrando-aarch64-apple-darwin` for Apple Silicon or `Soletrando-x86_64-apple-darwin` for Intel. [macOS app builds](https://github.com/guibeira/soletrando/actions/workflows/macos.yml?query=branch%3Afeat%2Fmacos)
+Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successful run for `main` and download the artifact for your Mac. Choose `Soletrando-aarch64-apple-darwin` for Apple Silicon or `Soletrando-x86_64-apple-darwin` for Intel. [macOS app builds](https://github.com/guibeira/soletrando/actions/workflows/macos.yml?query=branch%3Amain)
 
 Extract the app ZIP inside the artifact, move `Soletrando.app` to Applications, and open it. The test package uses ad hoc signing. If macOS blocks the first launch, open **System Settings → Privacy & Security** and select **Open Anyway** for Soletrando.
 
@@ -19,7 +19,7 @@ The macOS menu bar microphone turns green while listening and red if the engine 
 To build the app locally with Rust and the Xcode Command Line Tools, run the packaging script. It writes the app and ZIP to `dist/`.
 
 ```sh
-git clone --branch feat/macos --single-branch https://github.com/guibeira/soletrando.git
+git clone --branch main --single-branch https://github.com/guibeira/soletrando.git
 cd soletrando
 bash scripts/package-macos.sh
 ```
@@ -51,7 +51,7 @@ Enter an IP address or hostname in **Address** and the iii listener port in **Po
 
 ## Dictate
 
-Select **Hold to talk** or **Press to toggle** in **Shortcut → Activation mode**. Hold the shortcut while speaking and release it to stop, or press it once to start and again to stop. Soletrando inserts recognized phrases during the recording and finishes processing any pending audio when you stop.
+Select **Hold to talk** or **Press to toggle** in **Shortcut → Activation mode**. Hold the shortcut while speaking and release it to stop, or press it once to start and again to stop. Soletrando sends the whole recording to Voice when you release the shortcut or press it to stop, then types the completed transcription into the focused field. At the recording limit, the microphone stops and Soletrando waits for the shortcut before it sends the audio.
 
 **Enable global shortcut** registers `Ctrl+Shift+Space` on X11 if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
 

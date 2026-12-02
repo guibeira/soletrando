@@ -2,7 +2,7 @@ name: macOS app
 
 on:
   push:
-    branches: [feat/macos]
+    branches: [main, feat/macos]
   workflow_dispatch:
 
 permissions:
