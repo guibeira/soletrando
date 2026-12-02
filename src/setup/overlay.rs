@@ -182,13 +182,11 @@ fn start_indicator_helper(runtime: &tokio::runtime::Handle, state: FloatingIndic
     if std::env::var_os("DISPLAY").is_none() {
         return Backend::Unavailable;
     }
-    let Ok(executable) = std::env::current_exe() else {
-        return Backend::Unavailable;
-    };
     let (updates, mut receiver) = watch::channel(Some(state));
     runtime.spawn(async move {
         let result = async {
-            let mut child = crate::process::managed(executable)
+            // Keep using the running executable if a build or upgrade replaces its path.
+            let mut child = crate::process::managed("/proc/self/exe")
                 .arg("--recording-indicator")
                 .env_remove("WAYLAND_DISPLAY")
                 .env_remove("WAYLAND_SOCKET")
