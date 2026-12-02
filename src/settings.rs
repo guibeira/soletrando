@@ -17,8 +17,8 @@ pub(crate) enum EnginePreference {
 #[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ShortcutMode {
-    Hold,
     #[default]
+    Hold,
     Toggle,
 }
 
@@ -224,14 +224,21 @@ mod tests {
         let paths = Paths::isolated(directory.path());
         atomic_write(
             &paths.file(),
-            br#"{"engine":{"mode":"remote","address":"ws://127.0.0.1:49134/"},"language":"pt","model":"whisper-small","microphone":null,"shortcut_mode":"hold"}"#,
+            br#"{"engine":{"mode":"remote","address":"ws://127.0.0.1:49134/"},"language":"pt","model":"whisper-small","microphone":null}"#,
         )?;
         let saved = paths.load()?.context("Expected a completed setup")?;
         assert_eq!(saved.language, "pt");
         assert_eq!(saved.model, "whisper-small");
+        assert!(saved.shortcut_mode == ShortcutMode::Hold);
         assert!(!saved.shortcut_enabled);
         assert!(!saved.history_enabled);
         assert_eq!(saved.recording_limit, default_recording_limit());
+        paths.save(&Preferences {
+            shortcut_mode: ShortcutMode::Toggle,
+            ..saved
+        })?;
+        let saved = paths.load()?.context("Expected saved shortcut mode")?;
+        assert!(saved.shortcut_mode == ShortcutMode::Toggle);
         Ok(())
     }
 }
