@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="SoletrandoTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#8bb89d</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#070707</item>
+    </style>
+    <string name="app_name">Soletrando</string>
+    <string name="floating_mic">Soletrando floating mic</string>
+    <string name="dictation_access_description">Show the floating microphone next to editable text. Insert the confirmed transcription at the cursor while your usual keyboard stays available.</string>
+</resources>

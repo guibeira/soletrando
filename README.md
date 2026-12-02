@@ -2,6 +2,8 @@
 
 Soletrando is a GPUI Kit desktop client for dictation through an iii engine that runs Voice. It supports Linux x86-64 with glibc and macOS 13 or newer on Apple Silicon and Intel.
 
+The [Android app](android/README.md) uses the same Voice Worker through a floating microphone next to editable text.
+
 ## Install on macOS
 
 Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successful run for `main` and download the artifact for your Mac. Choose `Soletrando-aarch64-apple-darwin` for Apple Silicon or `Soletrando-x86_64-apple-darwin` for Intel. [macOS app builds](https://github.com/guibeira/soletrando/actions/workflows/macos.yml?query=branch%3Amain)

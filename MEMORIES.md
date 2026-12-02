@@ -7,3 +7,4 @@
 - The global shortcut supports hold or toggle and uses IBus to insert text at the focused caret on Linux. Remote clients enter an address and port. The engine operator controls access and model selection.
 - A saved preferences file marks onboarding complete. The app opens Desktop Settings immediately and checks the engine in the background. Connection recovery belongs in General.
 - `scripts/package-macos.sh` uses the bundle ID `dev.soletrando.desktop`. Set `SOLETRANDO_CODESIGN_IDENTITY` to a consistent signing identity to retain macOS permissions across updates. Ad hoc builds may need a fresh Accessibility grant. `packaging/macos/Info.plist` contains the microphone permission text.
+- The Android app in `android/` requires Android 13 or newer. It uses the accessibility input method to insert text at the cursor with the current keyboard. The available speech model comes from the connected engine. `bash android/build.sh` builds the debug APK in Docker.

@@ -43,3 +43,11 @@ The Linux client can provision its engine, complete speech setup, and dictate fr
 The Rust build, Clippy, and four tests passed. The integration test downloaded the published packages, installed Whisper Tiny, confirmed language detection returned a result, and transcribed in Portuguese using both local and remote client paths. X11 screenshots use a virtual PipeWire source and a test fixture.
 
 The shortcut emitted one press and one release while held in Xvfb. The IBus integration inserted Portuguese text at the caret in GTK on X11 and GNOME Wayland and restored the original keyboard engine. The X11 fixture also verified that the mouse position did not affect the destination and that the clipboard contents stayed intact.
+
+## Android dictation
+
+- [x] 2026-12-02. Updated the Android Penpot boards with reusable floating controls and the existing dark Soletrando theme.
+- [x] 2026-12-02. Added remote connection by address and port, microphone setup, Dictate, History, and Settings. The floating mic sends one recording when the user taps **OK**.
+- [x] 2026-12-02. Built and linted the debug APK. Tested connection, capture, confirmation, direct insertion, cancellation, and password focus on an Android 15 emulator with a running iii and Voice Worker. Verified that the external editor kept its keyboard and clipboard contents.
+- [x] 2026-12-02. Simulated loss of the engine connection in the Android emulator. The floating panel showed Engine offline and inserted text after the user retried the same recording.
+- [ ] Verify the microphone and overlay on a physical Android device.
