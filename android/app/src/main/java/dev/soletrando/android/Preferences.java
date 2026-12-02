@@ -33,11 +33,17 @@ final class Preferences {
         String language = status.languages().contains(selected) ? selected : "auto";
         storage.edit().putString("address", endpoint.address()).putInt("port", endpoint.port())
                 .putString("model", status.model()).putString("language", language)
+                .putString("model_name", status.name()).putBoolean("model_installed", status.installed())
+                .putLong("model_size", status.bytes())
                 .putString("languages", new JSONArray(status.languages()).toString()).apply();
     }
 
     String language() { return storage.getString("language", "auto"); }
     String model() { return storage.getString("model", ""); }
+    String modelName() { return storage.getString("model_name", model()); }
+    boolean modelInstalled() { return storage.getBoolean("model_installed", !model().isEmpty()); }
+    long modelSize() { return storage.getLong("model_size", 0); }
+    boolean needsVoiceSetup() { return storage.getBoolean("voice_setup_pending", false); }
     boolean floatingMic() { return storage.getBoolean("floating_mic", true); }
     boolean historyEnabled() { return storage.getBoolean("history_enabled", false); }
 
@@ -80,7 +86,7 @@ final class Preferences {
         return languages;
     }
 
-    record Entry(String text, long time) {}
+    record Entry(String text, long time, int seconds, String language) {}
 
     List<Entry> history() {
         List<Entry> items = new ArrayList<>();
@@ -88,20 +94,34 @@ final class Preferences {
             JSONArray saved = new JSONArray(storage.getString("history", "[]"));
             for (int index = 0; index < saved.length(); index++) {
                 JSONObject item = saved.getJSONObject(index);
-                items.add(new Entry(item.getString("text"), item.getLong("time")));
+                items.add(new Entry(item.getString("text"), item.getLong("time"),
+                        item.optInt("seconds"), item.optString("language", "auto")));
             }
         } catch (JSONException ignored) { }
         return items;
     }
 
-    void addTranscript(String text) {
+    void addTranscript(Entry transcript) {
         if (!historyEnabled()) return;
         List<Entry> entries = history();
-        entries.add(0, new Entry(text, System.currentTimeMillis()));
+        entries.add(0, transcript);
+        saveHistory(entries);
+    }
+
+    void updateTranscript(Entry original, String text) {
+        List<Entry> entries = history();
+        int index = entries.indexOf(original);
+        if (index < 0 || text.isBlank()) return;
+        entries.set(index, new Entry(text, original.time(), original.seconds(), original.language()));
+        saveHistory(entries);
+    }
+
+    private void saveHistory(List<Entry> entries) {
         JSONArray saved = new JSONArray();
         try {
             for (Entry entry : entries.subList(0, Math.min(entries.size(), HISTORY_LIMIT))) {
-                saved.put(new JSONObject().put("text", entry.text()).put("time", entry.time()));
+                saved.put(new JSONObject().put("text", entry.text()).put("time", entry.time())
+                        .put("seconds", entry.seconds()).put("language", entry.language()));
             }
             storage.edit().putString("history", saved.toString()).apply();
         } catch (JSONException ignored) { }

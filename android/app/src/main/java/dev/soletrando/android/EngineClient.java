@@ -8,6 +8,7 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -54,7 +55,7 @@ final class EngineClient {
         }
     }
 
-    record Status(String model, List<String> languages) {}
+    record Status(String model, String name, long bytes, boolean installed, List<String> languages) {}
 
     static final class Unavailable extends IOException {
         Unavailable(String message) { super(message); }
@@ -62,9 +63,10 @@ final class EngineClient {
 
     static Status inspect(Endpoint endpoint) throws Exception {
         try (Connection connection = new Connection(endpoint)) {
-            String model = activeModel(connection);
-            JSONArray supported = connection.call("voice::models::list", new JSONObject(), 8)
-                    .optJSONArray("whisper_languages");
+            JSONObject speech = speechStatus(connection);
+            String model = speech.getString("model");
+            JSONObject catalog = connection.call("voice::models::list", new JSONObject(), 8);
+            JSONArray supported = catalog.optJSONArray("whisper_languages");
             List<String> languages = new ArrayList<>();
             if (supported != null) {
                 for (int index = 0; index < supported.length(); index++) {
@@ -72,8 +74,42 @@ final class EngineClient {
                     if (language.matches("[a-z]{2,3}")) languages.add(language);
                 }
             }
-            return new Status(model, List.copyOf(languages));
+            String name = model;
+            long bytes = 0;
+            JSONArray models = catalog.optJSONArray("models");
+            if (models != null) {
+                for (int index = 0; index < models.length(); index++) {
+                    JSONObject item = models.getJSONObject(index);
+                    if (model.equals(item.optString("id"))) {
+                        name = item.optString("name", model);
+                        bytes = item.optLong("size_bytes");
+                        break;
+                    }
+                }
+            }
+            return new Status(model, name, bytes, speech.optBoolean("installed"), List.copyOf(languages));
         }
+    }
+
+    static String detectLanguage(Endpoint endpoint, byte[] wav) throws Exception {
+        byte[] pcm = Arrays.copyOfRange(wav, 44, Math.min(wav.length, 44 + 10 * 32_000));
+        if (pcm.length < 2 * 32_000) throw new IOException("Record a sentence of at least two seconds.");
+        try (Connection connection = new Connection(endpoint)) {
+            JSONObject request = new JSONObject().put("pcm16_base64", Base64.encodeToString(pcm, Base64.NO_WRAP));
+            return connection.call("voice::setup::detect_language", request, 360).getString("language");
+        }
+    }
+
+    static Status downloadModel(Endpoint endpoint, String model) throws Exception {
+        try (Connection connection = new Connection(endpoint)) {
+            JSONObject speech = speechStatus(connection);
+            if (!model.equals(speech.getString("model"))) throw new IOException("The active model changed. Reconnect to check it.");
+            if (!speech.optBoolean("installed")) {
+                var result = connection.call("voice::models::download", new JSONObject().put("id", model), 1_200);
+                if (!result.optBoolean("installed")) throw new IOException("The engine did not finish the download.");
+            }
+        }
+        return inspect(endpoint);
     }
 
     static String transcribe(Endpoint endpoint, byte[] wav, String language) throws Exception {
@@ -94,13 +130,18 @@ final class EngineClient {
     }
 
     private static String activeModel(Connection connection) throws Exception {
+        JSONObject speech = speechStatus(connection);
+        if (!speech.optBoolean("installed")) throw new IOException("Set up the speech model on the connected computer.");
+        return speech.getString("model");
+    }
+
+    private static JSONObject speechStatus(Connection connection) throws Exception {
         JSONObject speech = connection.call("voice::doctor", new JSONObject(), 8).getJSONObject("stt");
-        String model = speech.optString("model");
-        if (!"whisper_cpp".equals(speech.optString("backend")) || !speech.optBoolean("installed")
-                || model.isEmpty() || !speech.isNull("problem")) {
+        if (!"whisper_cpp".equals(speech.optString("backend")) || speech.optString("model").isEmpty()
+                || speech.optBoolean("installed") && !speech.isNull("problem")) {
             throw new IOException("Select a ready Whisper model on the connected computer.");
         }
-        return model;
+        return speech;
     }
 
     private static final class Connection extends WebSocketListener implements AutoCloseable {

@@ -13,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 
 final class AudioCapture {
     private static final int RATE = 16_000;
-    private static final int LIMIT = RATE * 60;
     private static final int FRAME = RATE / 25;
 
     interface Listener {
@@ -23,12 +22,18 @@ final class AudioCapture {
 
     private final Handler ui;
     private final Listener listener;
+    private final int limit;
     private volatile boolean stopping;
     private volatile boolean cancelled;
 
     AudioCapture(Handler ui, Listener listener) {
+        this(ui, listener, 60);
+    }
+
+    AudioCapture(Handler ui, Listener listener, int seconds) {
         this.ui = ui;
         this.listener = listener;
+        limit = RATE * seconds;
     }
 
     void start() { new Thread(this::record, "soletrando-microphone").start(); }
@@ -59,8 +64,8 @@ final class AudioCapture {
             byte[] frame = new byte[FRAME * 2];
             int spokenSamples = 0;
             float smoothLevel = 0;
-            while (!stopping && pcm.size() / 2 < LIMIT) {
-                int read = recorder.read(samples, 0, Math.min(FRAME, LIMIT - pcm.size() / 2),
+            while (!stopping && pcm.size() / 2 < limit) {
+                int read = recorder.read(samples, 0, Math.min(FRAME, limit - pcm.size() / 2),
                         AudioRecord.READ_BLOCKING);
                 if (read <= 0) throw new IllegalStateException("Microphone stopped providing audio");
                 double squares = 0;
@@ -107,4 +112,6 @@ final class AudioCapture {
         data.put("data".getBytes(StandardCharsets.US_ASCII)).putInt(pcm.length).put(pcm);
         return data.array();
     }
+
+    static int seconds(byte[] wav) { return Math.max(1, Math.round((wav.length - 44) / (2f * RATE))); }
 }

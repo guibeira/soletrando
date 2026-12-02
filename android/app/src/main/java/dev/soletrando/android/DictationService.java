@@ -27,7 +27,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.inputmethod.EditorInfo;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.util.Locale;
@@ -39,7 +38,7 @@ import java.util.concurrent.Future;
 import static dev.soletrando.android.Ui.dp;
 
 public final class DictationService extends AccessibilityService {
-    private enum State { READY, LISTENING, STOPPED, TRANSCRIBING, INSERTED, OFFLINE, ERROR }
+    private enum State { READY, LISTENING, STOPPED, TRANSCRIBING, OFFLINE, ERROR }
     private static final int MIC_SCREEN_INSETS = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -257,15 +256,10 @@ public final class DictationService extends AccessibilityService {
         }
         connection.commitText(text, 1, null);
         if ((editor.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0) {
-            preferences.addTranscript(text);
+            preferences.addTranscript(new Preferences.Entry(text, System.currentTimeMillis(),
+                    AudioCapture.seconds(audio), preferences.language()));
         }
-        discard();
-        state = State.INSERTED;
-        int inserted = generation;
-        render();
-        ui.postDelayed(() -> {
-            if (inserted == generation) cancelPanel();
-        }, 1_200);
+        cancelPanel();
     }
 
     private void showError(String message) {
@@ -318,6 +312,7 @@ public final class DictationService extends AccessibilityService {
             int inset = dp(this, 8);
             panel.setPadding(inset, inset, inset, inset);
             TextView cancel = Ui.action(this, "×", false, this::cancelPanel);
+            cancel.setTextSize(22);
             cancel.setContentDescription("Cancel dictation");
             panel.addView(cancel, dp(this, 48), dp(this, 48));
             LinearLayout body = Ui.column(this);
@@ -326,7 +321,7 @@ public final class DictationService extends AccessibilityService {
             panel.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
             switch (state) {
                 case LISTENING -> {
-                    listeningLabel = Ui.text(this, "Listening · 00:00", 12, Ui.TEXT, 600);
+                    listeningLabel = Ui.text(this, "Listening · 00:00", 12, Ui.TEXT, 400);
                     body.addView(listeningLabel);
                     waveform = new Ui.Wave(this);
                     body.addView(waveform, -1, dp(this, 24));
@@ -337,16 +332,10 @@ public final class DictationService extends AccessibilityService {
                     body.addView(Ui.text(this, "Tap OK to insert", 11, Ui.SUBTLE, 400));
                     panel.addView(Ui.action(this, "OK", true, this::confirm), dp(this, 52), dp(this, 48));
                 }
-                case TRANSCRIBING -> {
-                    body.addView(Ui.text(this, "Transcribing…", 13, Ui.TEXT, 600));
-                    ProgressBar progress = new ProgressBar(this);
-                    panel.addView(progress, dp(this, 24), dp(this, 24));
-                }
-                case INSERTED -> body.addView(Ui.text(this, "✓  Text inserted", 13, Ui.GREEN, 600));
+                case TRANSCRIBING -> body.addView(Ui.text(this, "Transcribing…", 13, Ui.TEXT, 400));
                 case OFFLINE -> {
-                    body.addView(Ui.text(this, "Engine offline", 13, Ui.RED, 600));
-                    body.addView(Ui.text(this, error, 12, Ui.MUTED, 400));
-                    panel.addView(Ui.action(this, "Retry", true, this::transcribe));
+                    body.addView(Ui.text(this, "Cannot reach the speech engine.", 12, Ui.AMBER, 400));
+                    panel.addView(Ui.action(this, "Retry", true, this::transcribe), dp(this, 72), dp(this, 48));
                 }
                 case ERROR -> {
                     body.addView(Ui.text(this, error, 12, Ui.AMBER, 500));

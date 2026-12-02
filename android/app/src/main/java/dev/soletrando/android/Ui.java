@@ -11,6 +11,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.util.TypedValue;
+import android.widget.FrameLayout;
+import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -19,6 +22,7 @@ final class Ui {
     static final int SURFACE = 0xff0e0e0e;
     static final int RAISED = 0xff161616;
     static final int FIELD = 0xff1b1b1b;
+    static final int SELECTED = 0xff202020;
     static final int BORDER = 0xff2b2b2b;
     static final int TEXT = 0xfff5f5f5;
     static final int MUTED = 0xffb5b5b5;
@@ -48,6 +52,23 @@ final class Ui {
         return view;
     }
 
+    static TextView designText(Context context, String label, int size, int color, int weight, float leading) {
+        TextView view = text(context, label, size, color, weight);
+        view.setLineHeight(Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                size * leading, context.getResources().getDisplayMetrics())));
+        return view;
+    }
+
+    static TextView caption(Context context, String label) {
+        return designText(context, label, 10, MUTED, 600, 1.45f);
+    }
+
+    static TextView textAction(Context context, String label, Runnable run) {
+        TextView view = action(context, label, false, run);
+        buttonBackground(view, android.graphics.Color.TRANSPARENT, 8, 0);
+        return view;
+    }
+
     static GradientDrawable rounded(Context context, int color, int radius, int stroke) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
@@ -68,7 +89,7 @@ final class Ui {
     }
 
     static TextView action(Context context, String label, boolean primary, Runnable run) {
-        TextView view = text(context, label, 14, primary ? INK : TEXT, 600);
+        TextView view = text(context, label, 14, primary ? INK : TEXT, 500);
         view.setGravity(Gravity.CENTER);
         view.setMinHeight(dp(context, 48));
         view.setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
@@ -98,11 +119,153 @@ final class Ui {
     }
 
     static LinearLayout card(Context context) {
+        return card(context, SURFACE, 16);
+    }
+
+    static LinearLayout card(Context context, int color, int padding) {
         LinearLayout card = column(context);
-        card.setBackground(rounded(context, SURFACE, 12, BORDER));
-        int inset = dp(context, 16);
+        card.setBackground(rounded(context, color, 12, BORDER));
+        int inset = dp(context, padding);
         card.setPadding(inset, inset, inset, inset);
         return card;
+    }
+
+    static void space(LinearLayout column, int height) {
+        column.addView(new View(column.getContext()), 1, dp(column.getContext(), height));
+    }
+
+    static FrameLayout iconButton(Context context, Glyph.Kind icon, String label, Runnable run) {
+        FrameLayout button = new FrameLayout(context);
+        buttonBackground(button, RAISED, 24, 0);
+        button.setContentDescription(label);
+        button.setFocusable(true);
+        button.setOnClickListener(view -> run.run());
+        int size = dp(context, 22);
+        Glyph glyph = new Glyph(context, icon, TEXT);
+        button.addView(glyph, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        return button;
+    }
+
+    static final class Toggle extends CompoundButton {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Toggle(Context context) {
+            super(context);
+            setButtonDrawable(null);
+            setBackground(null);
+            setClickable(true);
+            setFocusable(true);
+        }
+
+        @Override public CharSequence getAccessibilityClassName() { return "android.widget.Switch"; }
+
+        @Override public void setChecked(boolean checked) {
+            super.setChecked(checked);
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            int width = dp(getContext(), 44);
+            int height = dp(getContext(), 25);
+            int pad = dp(getContext(), 4);
+            float left = (getWidth() - width) / 2f;
+            float top = (getHeight() - height) / 2f;
+            paint.setColor(isChecked() ? TEXT : BORDER);
+            canvas.drawRoundRect(left, top, left + width, top + height, height / 2f, height / 2f, paint);
+            float radius = height / 2f - pad;
+            paint.setColor(isChecked() ? SURFACE : MUTED);
+            canvas.drawCircle(left + (isChecked() ? width - height / 2f : height / 2f), top + height / 2f, radius, paint);
+        }
+    }
+
+    @SuppressLint("ViewConstructor") // Callers choose a design-system icon and its foreground color.
+    static final class Glyph extends View {
+        enum Kind { ENGINE, HISTORY, SETTINGS, GLOBE, CHEVRON, CHECK, PHONE, ARROW, SHARE, WIFI, STOP }
+        private final Kind kind;
+        private final int color;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Glyph(Context context, Kind kind, int color) {
+            super(context);
+            this.kind = kind;
+            this.color = color;
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float size = Math.min(getWidth(), getHeight());
+            canvas.save();
+            canvas.translate((getWidth() - size) / 2, (getHeight() - size) / 2);
+            canvas.scale(size / 24, size / 24);
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            switch (kind) {
+                case ENGINE -> {
+                    canvas.drawRoundRect(3, 4, 21, 10, 1.4f, 1.4f, paint);
+                    canvas.drawRoundRect(3, 14, 21, 20, 1.4f, 1.4f, paint);
+                    canvas.drawLine(7, 7, 9, 7, paint);
+                    canvas.drawLine(12, 7, 17, 7, paint);
+                    canvas.drawLine(7, 17, 9, 17, paint);
+                    canvas.drawLine(12, 17, 17, 17, paint);
+                }
+                case HISTORY -> {
+                    canvas.drawCircle(12, 12, 9, paint);
+                    canvas.drawLine(12, 7, 12, 12, paint);
+                    canvas.drawLine(12, 12, 15, 14, paint);
+                }
+                case SETTINGS -> {
+                    for (int row = 0; row < 3; row++) {
+                        int y = 6 + row * 6;
+                        canvas.drawLine(4, y, 20, y, paint);
+                        canvas.drawCircle(row == 1 ? 16 : 9, y, 2.4f, paint);
+                    }
+                }
+                case GLOBE -> {
+                    canvas.drawCircle(12, 12, 10, paint);
+                    canvas.drawOval(8, 2, 16, 22, paint);
+                    canvas.drawLine(2, 12, 22, 12, paint);
+                }
+                case CHEVRON -> {
+                    canvas.drawLine(9, 6, 15, 12, paint);
+                    canvas.drawLine(15, 12, 9, 18, paint);
+                }
+                case CHECK -> {
+                    canvas.drawLine(5, 12, 10, 17, paint);
+                    canvas.drawLine(10, 17, 20, 7, paint);
+                }
+                case PHONE -> {
+                    canvas.drawRoundRect(6, 2, 18, 22, 2, 2, paint);
+                    canvas.drawLine(10, 18, 14, 18, paint);
+                }
+                case ARROW -> {
+                    canvas.drawLine(4, 12, 20, 12, paint);
+                    canvas.drawLine(14, 6, 20, 12, paint);
+                    canvas.drawLine(20, 12, 14, 18, paint);
+                }
+                case SHARE -> {
+                    canvas.drawLine(12, 3, 12, 16, paint);
+                    canvas.drawLine(7, 8, 12, 3, paint);
+                    canvas.drawLine(12, 3, 17, 8, paint);
+                    canvas.drawLine(4, 13, 4, 21, paint);
+                    canvas.drawLine(4, 21, 20, 21, paint);
+                    canvas.drawLine(20, 21, 20, 13, paint);
+                }
+                case WIFI -> {
+                    canvas.drawArc(-2, 5, 26, 33, 225, 90, false, paint);
+                    canvas.drawArc(3, 10, 21, 28, 225, 90, false, paint);
+                    canvas.drawArc(8, 15, 16, 23, 225, 90, false, paint);
+                    canvas.drawPoint(12, 21, paint);
+                }
+                case STOP -> {
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawRoundRect(3, 3, 21, 21, 4, 4, paint);
+                }
+            }
+            canvas.restore();
+        }
     }
 
     static void add(LinearLayout column, View child, int gap) {
@@ -130,7 +293,7 @@ final class Ui {
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             int bounds = Math.min(getWidth(), getHeight());
-            float size = scalesWithButton ? bounds * 24f / 56 : Math.min(dp(getContext(), 24), bounds);
+            float size = scalesWithButton ? bounds * 24f / 56 : bounds;
             canvas.save();
             canvas.translate((getWidth() - size) / 2, (getHeight() - size) / 2);
             canvas.scale(size / 24, size / 24);
@@ -150,10 +313,23 @@ final class Ui {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path contour = new Path();
         private final float[] levels = new float[24];
+        private final int color;
+        private final boolean bars;
 
         Wave(Context context) {
+            this(context, GREEN, false);
+        }
+
+        Wave(Context context, int color, boolean bars) {
             super(context);
+            this.color = color;
+            this.bars = bars;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void freeze() {
+            for (int i = 0; i < levels.length; i++) levels[i] = .26f + .72f * Math.abs((float) Math.sin(i * 1.81));
+            invalidate();
         }
 
         void update(float level) {
@@ -166,21 +342,29 @@ final class Ui {
             super.onDraw(canvas);
             float mid = getHeight() / 2f;
             float step = getWidth() / (levels.length - 1f);
+            paint.setColor(color);
+            if (bars) {
+                float slot = getWidth() / levels.length;
+                float halfWidth = slot * .28f;
+                for (int i = 0; i < levels.length; i++) {
+                    float x = slot * (i + .5f);
+                    float h = Math.max(dp(getContext(), 3), halfHeight(i, mid));
+                    canvas.drawRoundRect(x - halfWidth, mid - h, x + halfWidth, mid + h, halfWidth, halfWidth, paint);
+                }
+                return;
+            }
             contour.reset();
             contour.moveTo(0, mid);
-            for (int i = 0; i < levels.length; i++) {
-                contour.lineTo(i * step, mid - halfHeight(i, mid));
+            float previous = mid;
+            for (int i = 1; i < levels.length; i++) {
+                float y = mid + (i % 2 == 0 ? -1 : 1) * halfHeight(i, mid);
+                float control = (i - .5f) * step;
+                contour.cubicTo(control, previous, control, y, i * step, y);
+                previous = y;
             }
-            for (int i = levels.length - 1; i >= 0; i--) {
-                contour.lineTo(i * step, mid + halfHeight(i, mid));
-            }
-            contour.close();
-            paint.setColor(0x668bb89d);
-            paint.setStyle(Paint.Style.FILL);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(getContext(), 2));
             canvas.drawPath(contour, paint);
-            paint.setColor(GREEN);
-            paint.setStrokeWidth(dp(getContext(), 1));
-            canvas.drawLine(0, mid, getWidth(), mid, paint);
         }
 
         private float halfHeight(int index, float mid) {
