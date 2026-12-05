@@ -20,7 +20,7 @@ impl Setup {
                 Step::Engine,
                 "SETUP / ENGINE",
                 "Where should we process your voice?",
-                "Use this computer or connect Soletrando to an engine on another machine.",
+                "Set up this computer, connect by address and port, or sign in to iii Cloud.",
                 self.engine_choices(compact, cx).into_any_element(),
             ),
             Page::Local => (
@@ -37,6 +37,7 @@ impl Setup {
                 "Enter the address and port of an iii engine running Voice.",
                 form.render().into_any_element(),
             ),
+            Page::Cloud => return self.cloud_screen(compact, cx),
             Page::Confirm => (
                 Step::Engine,
                 "SETUP / ENGINE",
@@ -70,7 +71,7 @@ impl Setup {
                 Step::Model,
                 "SETUP / MODEL",
                 "Choose your speech model",
-                "The selected engine stores the model and processes your audio.",
+                "Choose a recommended model for your language. The selected engine stores the model and processes your audio.",
                 self.models(cx).into_any_element(),
             ),
             Page::Dictation => (
@@ -102,19 +103,27 @@ impl Setup {
                     .as_ref()
                     .map(|error| panel().text_color(rgb(theme::WARNING)).child(error.clone())),
             )
-            .child(match self.progress {
-                Some(progress) => panel()
-                    .child(Progress {
-                        label: progress.label,
-                        completed: progress.completed,
-                        total: progress.total,
-                    })
-                    .when(progress.label == "Transcribing", |this| {
-                        this.items_start().child(RecordingIndicator::Transcribing)
-                    })
-                    .into_any_element(),
-                None => content,
-            })
+            .child(
+                match self.progress.filter(|_| !matches!(self.page, Page::Cloud)) {
+                    Some(progress) => panel()
+                        .child(Progress {
+                            label: progress.label,
+                            completed: progress.completed,
+                            total: progress.total,
+                        })
+                        .when(matches!(self.page, Page::Language), |this| {
+                            this.child(labeled(
+                                "Detecting your speech language",
+                                "If needed, Voice downloads Whisper Tiny on your engine for this test. This does not select it for dictation.",
+                            ))
+                        })
+                        .when(progress.label == "Transcribing", |this| {
+                            this.items_start().child(RecordingIndicator::Transcribing)
+                        })
+                        .into_any_element(),
+                    None => content,
+                },
+            )
     }
 
     pub(super) fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,7 +143,7 @@ impl Setup {
             return;
         }
         match self.page {
-            Page::Engine => {}
+            Page::Engine | Page::Cloud => {}
             Page::Local => self.connect_local(window, cx),
             Page::Remote(_) => self.connect_remote(window, cx),
             Page::Confirm => self.open(Page::Microphone, window, cx),
@@ -160,7 +169,7 @@ impl Setup {
 
     pub(super) fn primary(&self) -> (&'static str, bool) {
         match self.page {
-            Page::Engine => ("Continue", false),
+            Page::Engine | Page::Cloud => ("Continue", false),
             Page::Local => ("Install and continue", true),
             Page::Remote(_) => ("Check connection", true),
             Page::Confirm => ("Use this engine", true),
@@ -174,7 +183,7 @@ impl Setup {
                 "Confirm language",
                 self.detected.is_some() || self.show_language_field,
             ),
-            Page::Model => ("Prepare model", !self.model.is_empty()),
+            Page::Model => ("Use selected model", self.model_choice.is_some()),
             Page::Dictation => ("Finish setup", !self.transcript.is_empty()),
             Page::Settings => unreachable!("Settings does not have a setup footer"),
         }
@@ -187,7 +196,10 @@ impl Setup {
                     [
                         ("iii engine", "Runs the speech service on this computer."),
                         ("Voice Worker", "Runs Whisper and manages speech models."),
-                        ("Speech model", "Downloads when you choose a model."),
+                        (
+                            "Speech model",
+                            "Take a voice test before choosing your dictation model.",
+                        ),
                     ]
                     .map(|(title, detail)| labeled(title, detail)),
                 ),
@@ -348,7 +360,7 @@ impl Setup {
                     .child(labeled(
                         "Detected language",
                         self.detected.as_deref().map_or_else(
-                            || "Record a sample or choose a language.".into(),
+                            || "Record a sample to detect your language.".into(),
                             language_name,
                         ),
                     ))
@@ -359,68 +371,94 @@ impl Setup {
                             input: self.manual_language.clone(),
                         })
                     })
-                    .when(!self.show_language_field, |this| {
-                        this.child(
-                            div().w(px(228.0)).child(
-                                Button::new(
-                                    "choose-language",
-                                    "Choose another language",
-                                    ButtonStyle::Secondary,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.show_language_field = true;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                        )
-                    }),
+                    .when(
+                        !self.show_language_field
+                            && (self.detected.is_some() || self.error.is_some()),
+                        |this| {
+                            this.child(
+                                div().w(px(228.0)).child(
+                                    Button::new(
+                                        "choose-language",
+                                        "Choose another language",
+                                        ButtonStyle::Secondary,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.show_language_field = true;
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                            )
+                        },
+                    ),
             )
     }
 
     pub(super) fn models(&self, cx: &mut Context<Self>) -> Div {
-        if !self.engine.as_ref().is_some_and(|engine| engine.is_local()) {
-            return stack().child(self.engine_details()).child(Notice {
-                title: "Model stays on the remote engine",
-                description: "Voice uses the model selected by the engine administrator.",
-            });
-        }
-        let available = self
-            .catalog
-            .iter()
-            .flat_map(|catalog| &catalog.models)
-            .filter(|model| {
-                [
-                    "whisper-tiny",
-                    "whisper-base",
-                    "whisper-small",
-                    "whisper-large-v3-turbo",
-                ]
-                .contains(&model.id.as_str())
-            });
-        panel().children(available.map(|model| {
-            let id = model.id.clone();
-            let text = if model.installed {
-                "Installed".to_owned()
+        let Some((engine, catalog)) = self.engine.as_ref().zip(self.catalog.as_ref()) else {
+            return panel().child("Connect to an engine to see its speech models.");
+        };
+        let choices = catalog.recommendations(&self.language);
+        let custom = self.doctor.as_ref().filter(|doctor| {
+            doctor.stt.installed
+                && doctor.stt.problem.is_none()
+                && !catalog
+                    .models
+                    .iter()
+                    .any(|model| model.id == doctor.stt.model)
+        });
+        stack()
+            .child(panel()
+                .child(labeled("Speech language", language_name(&self.language)))
+                .child(labeled("Engine", engine.destination()))
+                .when(!engine.is_local(), |panel| panel.child(Notice {
+                    title: "This change applies to the connected engine",
+                    description: "Choosing a new active model also changes what other clients on this engine use. The engine must allow model changes.",
+                })))
+            .when(choices.is_empty() && custom.is_none(), |stack| {
+                stack.child(panel().child("No compatible speech models were found for this language."))
+            })
+            .children(choices.into_iter().map(|model| {
+                let active = self.doctor.as_ref().is_some_and(|doctor| doctor.stt.model == model.id && doctor.stt.installed);
+                let state = if active { "Current on engine" } else if model.installed { "Installed on engine" } else { "Download to engine" };
+                self.model_option(
+                    &model.id,
+                    &model.name,
+                    format!("{} MB · {state}\n{}", model.size_bytes.div_ceil(1_000_000), model.recommendation()),
+                    cx,
+                )
+            }))
+            .children(custom.map(|doctor| self.model_option(&doctor.stt.model, "Current custom model",
+                "Installed and managed on this engine".to_owned(), cx)))
+    }
+
+    fn model_option(&self, id: &str, title: &str, detail: String, cx: &mut Context<Self>) -> Div {
+        let id = id.to_owned();
+        let selected = self.model_choice.as_deref() == Some(&id);
+        let mut button = Button::new(
+            format!("model-{id}"),
+            if selected { "Selected" } else { "Select" },
+            if selected {
+                ButtonStyle::Primary
             } else {
-                format!("{} MB", model.size_bytes.div_ceil(1_000_000))
-            };
-            Button::new(
-                gpui::SharedString::from(format!("model-{id}")),
-                format!("{} · {text}", model.name),
-                if self.model == id {
-                    ButtonStyle::Primary
-                } else {
-                    ButtonStyle::Secondary
-                },
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.model.clone_from(&id);
+                ButtonStyle::Secondary
+            },
+        );
+        if self.job.is_none() && self.capture.is_none() && !selected {
+            button = button.on_click(cx.listener(move |this, _, _, cx| {
+                this.model_choice = Some(id.clone());
                 this.error = None;
                 cx.notify();
-            }))
-        }))
+            }));
+        }
+        panel()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .child(labeled(title.to_owned(), detail))
+            .child(div().w(px(116.)).child(button))
     }
 
     pub(super) fn dictation(&self, cx: &mut Context<Self>) -> Div {
@@ -490,18 +528,22 @@ pub(super) fn stack() -> Div {
         .gap(px(theme::INSET))
 }
 
-pub(super) fn labeled(title: &'static str, detail: impl Into<gpui::SharedString>) -> Div {
+pub(super) fn labeled(
+    title: impl Into<gpui::SharedString>,
+    detail: impl Into<gpui::SharedString>,
+) -> Div {
     div()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title.into()))
         .child(div().text_color(rgb(theme::SECONDARY)).child(detail.into()))
 }
 
 pub(super) fn language_name(language: &str) -> String {
     match language {
+        "auto" => "Automatic",
         "en" => "English",
         "pt" => "Portuguese",
         "es" => "Spanish",

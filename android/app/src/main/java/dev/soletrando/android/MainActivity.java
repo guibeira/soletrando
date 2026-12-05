@@ -29,6 +29,7 @@ import android.widget.FrameLayout;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -51,12 +52,13 @@ import static dev.soletrando.android.Ui.space;
 import static dev.soletrando.android.Ui.Glyph.Kind.*;
 
 public final class MainActivity extends Activity {
-    private enum Page { WELCOME, CONNECT, MICROPHONE, VOICE, FLOATING_MIC, DICTATE, PRACTICE,
+    private enum Page { WELCOME, CONNECT, CLOUD_SETUP, MICROPHONE, VOICE, FLOATING_MIC, DICTATE, PRACTICE,
         RECORDING, REVIEW, RESTORE, HISTORY, SETTINGS, MODEL }
     private static final int MICROPHONE_REQUEST = 1;
 
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private Preferences preferences;
+    private CloudSetup cloudSetup;
     private Page page;
     private Future<?> connectionCheck;
     private boolean checking;
@@ -77,6 +79,8 @@ public final class MainActivity extends Activity {
     private boolean transcribing;
     private boolean detecting;
     private String detectedLanguage;
+    private List<VoiceModels.Model> modelChoices;
+    private String preparingModel;
     private byte[] pendingAudio;
     private String recordingError = "";
     private int elapsed;
@@ -89,6 +93,8 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         preferences = new Preferences(this);
+        CloudSetup retained = (CloudSetup) getLastNonConfigurationInstance();
+        cloudSetup = retained == null ? new CloudSetup(preferences.cloudSessions) : retained;
         resetEngineDraft();
         page = nextSetupPage();
         if (saved != null) {
@@ -97,11 +103,16 @@ public final class MainActivity extends Activity {
             addressDraft = saved.getString("address", addressDraft);
             portDraft = saved.getString("port", portDraft);
             practiceDraft = saved.getString("practice", "");
+            detectedLanguage = saved.getString("detected_language");
         }
         micPreviouslyGranted = microphoneGranted();
         servicePreviouslyEnabled = Preferences.serviceEnabled(this);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        cloudSetup.observe(() -> {
+            if (page == Page.CLOUD_SETUP && !isDestroyed()) render();
+        });
         render();
+        if (page == Page.CLOUD_SETUP && retained == null) cloudSetup.open();
         if (page == Page.DICTATE || page == Page.MODEL) verifySavedEngine();
     }
 
@@ -126,9 +137,16 @@ public final class MainActivity extends Activity {
         out.putString("address", addressDraft);
         out.putString("port", portDraft);
         out.putString("practice", practiceDraft);
+        out.putString("detected_language", detectedLanguage);
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        return cloudSetup;
     }
 
     @Override protected void onDestroy() {
+        cloudSetup.observe(null);
+        if (!isChangingConfigurations()) cloudSetup.close();
         cancelCheck();
         cancelVoiceWork();
         persistReview();
@@ -160,15 +178,17 @@ public final class MainActivity extends Activity {
     }
 
     private Page nextSetupPage() {
-        if (preferences.endpoint() == null) return Page.WELCOME;
-        if (!preferences.modelInstalled()) return Page.MODEL;
+        EngineClient.Endpoint endpoint = preferences.endpoint();
+        if (endpoint == null) return Page.WELCOME;
         if (!microphoneGranted()) return Page.MICROPHONE;
-        if (preferences.needsVoiceSetup()) return Page.VOICE;
+        if (preferences.needsVoiceSetup()) return preferences.setupLanguageConfirmed() ? Page.MODEL : Page.VOICE;
+        if (!preferences.modelInstalled()) return Page.MODEL;
         if (!Preferences.serviceEnabled(this)) return Page.FLOATING_MIC;
         return Page.DICTATE;
     }
 
     private void show(Page next) {
+        if (page == Page.CLOUD_SETUP && next != Page.CLOUD_SETUP) cloudSetup.cancel();
         cancelCheck();
         if (capture != null || detecting || transcribing) cancelVoiceWork();
         persistReview();
@@ -176,14 +196,22 @@ public final class MainActivity extends Activity {
         if (insets != null) insets.hide(WindowInsets.Type.ime());
         page = next;
         connectionError = "";
+        if (next == Page.MODEL) modelChoices = null;
         render();
+        if (next == Page.MODEL) verifySavedEngine();
     }
 
     private void goBack() {
         switch (page) {
-            case CONNECT -> show(preferences.endpoint() == null ? Page.WELCOME
-                    : pendingAudio == null ? Page.SETTINGS : Page.RESTORE);
-            case MODEL -> show(Page.SETTINGS);
+            case CONNECT -> show(Page.WELCOME);
+            case CLOUD_SETUP -> {
+                if (!cloudSetup.back()) show(Page.WELCOME);
+            }
+            case WELCOME -> {
+                if (preferences.endpoint() == null) finish();
+                else returnFromEngineChoice();
+            }
+            case MODEL -> leaveModelSelection();
             case HISTORY, SETTINGS, PRACTICE, REVIEW, RESTORE -> show(Page.DICTATE);
             case RECORDING -> {
                 pendingAudio = null;
@@ -235,6 +263,7 @@ public final class MainActivity extends Activity {
         switch (page) {
             case WELCOME -> welcomeScreen(body);
             case CONNECT -> connectScreen(body);
+            case CLOUD_SETUP -> cloudScreen(body);
             case MICROPHONE -> microphoneScreen(body);
             case VOICE -> voiceScreen(body);
             case FLOATING_MIC -> floatingScreen(body);
@@ -266,7 +295,8 @@ public final class MainActivity extends Activity {
         return switch (page) {
             case DICTATE, PRACTICE, RECORDING, REVIEW, RESTORE -> Page.DICTATE;
             case HISTORY -> Page.HISTORY;
-            case SETTINGS, MODEL -> Page.SETTINGS;
+            case SETTINGS -> Page.SETTINGS;
+            case MODEL -> preferences.needsVoiceSetup() ? null : Page.SETTINGS;
             default -> null;
         };
     }
@@ -351,29 +381,35 @@ public final class MainActivity extends Activity {
     }
 
     private void welcomeScreen(LinearLayout body) {
-        intro(body, "WELCOME", "Your voice,\non every screen.",
-                "Connect your phone to the computer that runs the iii engine and Voice Worker.");
-        LinearLayout illustration = Ui.card(this, Ui.SURFACE, 20);
-        illustration.setMinimumHeight(dp(this, 172));
-        LinearLayout devices = Ui.row(this);
-        device(devices, PHONE, "This phone");
-        devices.addView(new Ui.Glyph(this, ARROW, Ui.SUBTLE), dp(this, 22), dp(this, 22));
-        device(devices, ENGINE, "Your engine");
-        illustration.addView(devices, -1, -2);
-        add(illustration, centered("Speak here. Your computer transcribes.", 12, Ui.MUTED, 400, 24), 18);
-        add(body, illustration, 24);
-        stretch(body, 24);
-        add(body, Ui.action(this, "Connect by address", true, () -> show(Page.CONNECT)), 0);
-        add(body, centered("Need an engine?\nSet up Soletrando on a computer first.", 12, Ui.MUTED, 400, 55), 21);
-        space(body, 64);
+        new CloudSetupView(this, body).choose(() -> {
+            resetEngineDraft();
+            show(Page.CONNECT);
+        }, () -> {
+            show(Page.CLOUD_SETUP);
+            cloudSetup.open();
+        }, preferences.endpoint() == null ? null : this::returnFromEngineChoice);
     }
 
-    private void device(LinearLayout row, Ui.Glyph.Kind kind, String name) {
-        LinearLayout item = Ui.column(this);
-        item.setGravity(Gravity.CENTER_HORIZONTAL);
-        item.addView(new Ui.Glyph(this, kind, Ui.MUTED), dp(this, 32), dp(this, 32));
-        add(item, centered(name, 13, Ui.TEXT, 500, 25), 12);
-        row.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+    private void returnFromEngineChoice() {
+        show(pendingAudio == null ? Page.SETTINGS : Page.RESTORE);
+    }
+
+    private void cloudScreen(LinearLayout body) {
+        boolean hasMicrophone = microphoneGranted();
+        new CloudSetupView(this, body).render(cloudSetup, () -> show(Page.WELCOME), this::acceptCloud,
+                hasMicrophone ? "Continue" : "Continue to microphone",
+                hasMicrophone ? "Your computer is ready. Continue to finish setting up dictation."
+                        : "Next, allow microphone access to record on this phone.");
+    }
+
+    private void acceptCloud() {
+        EngineClient.Status status = cloudSetup.status;
+        if (cloudSetup.step != CloudSetup.Step.READY || status == null) return;
+        boolean firstConnection = preferences.endpoint() == null;
+        preferences.saveEngine(cloudSetup.endpoint(), status);
+        if (firstConnection) preferences.beginVoiceSetup();
+        engineOnline = true;
+        show(pendingAudio != null && status.installed() ? Page.RESTORE : nextSetupPage());
     }
 
     private void connectScreen(LinearLayout body) {
@@ -405,12 +441,12 @@ public final class MainActivity extends Activity {
         TextView check = Ui.action(this, checking ? "Checking connection…" : "Check connection", true, this::connect);
         check.setEnabled(!checking);
         add(body, check, 0);
-        add(body, Ui.textAction(this, "Back", () -> show(preferences.endpoint() == null ? Page.WELCOME
-                : pendingAudio == null ? Page.SETTINGS : Page.RESTORE)), 12);
+        add(body, Ui.textAction(this, "Back", () -> show(Page.WELCOME)), 12);
     }
 
     private void microphoneScreen(LinearLayout body) {
-        intro(body, "STEP 1 OF 2", "Let's set up\nyour microphone", "Allow microphone access to record your voice on this phone.");
+        intro(body, preferences.needsVoiceSetup() ? "STEP 1 OF 3" : "MICROPHONE SETUP",
+                "Let's set up\nyour microphone", "Allow microphone access to record your voice on this phone.");
         LinearLayout explanation = Ui.card(this, Ui.SURFACE, 23);
         explanation.setMinimumHeight(dp(this, 235));
         FrameLayout mark = new FrameLayout(this);
@@ -457,7 +493,7 @@ public final class MainActivity extends Activity {
     }
 
     private void resetEngineDraft() {
-        EngineClient.Endpoint endpoint = preferences.endpoint();
+        EngineClient.Endpoint endpoint = preferences.manualEndpoint();
         addressDraft = endpoint == null ? "" : endpoint.address();
         portDraft = endpoint == null ? "49134" : Integer.toString(endpoint.port());
     }
@@ -469,8 +505,11 @@ public final class MainActivity extends Activity {
     private LinearLayout engineCard(int height, Runnable onClick) {
         boolean offline = Boolean.FALSE.equals(engineOnline);
         String title = offline ? engineName() + " is offline" : engineName();
-        String subtitle = offline ? "Could not reach the speech engine" : "Transcription on your computer";
-        return settingRow(offline ? WIFI : ENGINE, title, subtitle, height,
+        EngineClient.Endpoint endpoint = preferences.endpoint();
+        boolean cloud = endpoint != null && endpoint.isCloud();
+        String subtitle = offline ? "Could not reach the speech engine"
+                : cloud ? "Transcription on iii Cloud" : "Transcription on your computer";
+        return settingRow(offline ? WIFI : cloud ? CLOUD : ENGINE, title, subtitle, height,
                 offline ? Ui.AMBER : Ui.MUTED, onClick != null, Boolean.TRUE.equals(engineOnline), onClick);
     }
 
@@ -557,10 +596,7 @@ public final class MainActivity extends Activity {
                 compact ? 12 : wide ? 18 : 20);
         if (!connectionError.isEmpty()) add(body, line(connectionError, 12, Ui.AMBER, 500, 1.45f, 22), 8);
         List<View> cards = List.of(
-                engineCard(72, () -> {
-                    resetEngineDraft();
-                    show(Page.CONNECT);
-                }),
+                engineCard(72, () -> show(Page.WELCOME)),
                 settingRow(GLOBE, "Speech language", languageName(preferences.language()), 72,
                         Ui.MUTED, true, false, this::chooseLanguage),
                 settingRow(null, "Microphone", microphoneGranted() ? "This device microphone" : "Allow microphone access",
@@ -682,8 +718,9 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Speech language")
                 .setSingleChoiceItems(labels, choices.indexOf(preferences.language()), (dialog, index) -> {
                     dialog.dismiss();
-                    if (page == Page.VOICE) confirmLanguage(choices.get(index));
-                    else {
+                    if (page == Page.VOICE || page == Page.MODEL && preferences.needsVoiceSetup()) {
+                        confirmLanguage(choices.get(index));
+                    } else {
                         preferences.storage.edit().putString("language", choices.get(index)).apply();
                         render();
                     }
@@ -695,7 +732,7 @@ public final class MainActivity extends Activity {
     }
 
     private void voiceScreen(LinearLayout body) {
-        intro(body, "STEP 2 OF 2", "Say a sentence\nto test your voice", "Say: “Today I will use my voice to write.”");
+        intro(body, "STEP 2 OF 3", "Test your voice", "Say a sentence in the language you want to dictate.");
         LinearLayout sample = Ui.card(this, Ui.SURFACE, 16);
         sample.setMinimumHeight(dp(this, 132));
         captureWave = new Ui.Wave(this, Ui.MUTED, true);
@@ -707,8 +744,8 @@ public final class MainActivity extends Activity {
             add(sample, statusPill("Voice detected", Ui.GREEN, 144), 12);
         } else {
             if (pendingAudio != null) captureWave.freeze();
-            add(sample, statusPill(detecting ? "Detecting language…" : capture != null ? "Listening"
-                    : pendingAudio != null ? "Sample ready" : "Voice sample", Ui.MUTED, 144), 12);
+            add(sample, statusPill(detecting ? "Setting up voice test…" : capture != null ? "Listening"
+                    : pendingAudio != null ? "Sample ready" : "Voice sample", Ui.MUTED, 190), 12);
         }
         add(body, sample, 9);
         if (detectedLanguage != null) {
@@ -717,8 +754,11 @@ public final class MainActivity extends Activity {
             language.setBackground(Ui.rounded(this, Ui.SELECTED, 12, Ui.BORDER));
             add(body, language, 16);
         }
-        add(body, settingRow(CHECK, preferences.modelName() + " · Ready",
-                "Installed on the " + engineName() + " computer", 70, Ui.GREEN, false, false, null), 16);
+        if (detecting) {
+            add(body, centered("Your engine downloads its language detection model if needed.",
+                    13, Ui.MUTED, 400, 44), 12);
+            addModelProgress(body);
+        }
         if (!recordingError.isEmpty()) add(body, line(recordingError, 13, Ui.AMBER, 500, 1.45f, 24), 12);
         stretch(body, 24);
         String label = detecting ? "Detecting language…" : capture != null || pendingAudio != null ? "Finish voice test"
@@ -730,7 +770,13 @@ public final class MainActivity extends Activity {
         });
         action.setEnabled(!detecting && !confirmedRecording);
         add(body, action, 0);
-        add(body, Ui.textAction(this, "Choose another language", this::chooseLanguage), 12);
+        if (!detecting && capture == null && pendingAudio == null) {
+            if (detectedLanguage != null || !recordingError.isEmpty()) {
+                add(body, Ui.textAction(this, "Choose another language", this::chooseLanguage), 12);
+            }
+            if (detectedLanguage != null) add(body, Ui.textAction(this, "Record again", () -> startRecording(true)), 10);
+        }
+        space(body, 24);
     }
 
     private LinearLayout statusPill(String label, int color, int width) {
@@ -744,8 +790,9 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmLanguage(String language) {
-        preferences.storage.edit().putString("language", language).putBoolean("voice_setup_pending", false).apply();
-        show(nextSetupPage());
+        preferences.confirmSetupLanguage(language);
+        if (page == Page.MODEL) render();
+        else show(Page.MODEL);
     }
 
     private void recordingScreen(LinearLayout body) {
@@ -790,7 +837,7 @@ public final class MainActivity extends Activity {
             show(Page.MICROPHONE);
             return;
         }
-        if (!preferences.modelInstalled()) {
+        if (!sample && !preferences.modelInstalled()) {
             show(Page.MODEL);
             return;
         }
@@ -798,6 +845,7 @@ public final class MainActivity extends Activity {
         cancelVoiceWork();
         pendingAudio = null;
         recordingError = "";
+        if (sample) detectedLanguage = null;
         elapsed = 0;
         int session = voiceGeneration;
         capture = new AudioCapture(ui, new AudioCapture.Listener() {
@@ -909,60 +957,106 @@ public final class MainActivity extends Activity {
         add(body, line("Check that your computer is on and\nthe engine can be reached on this network.",
                 14, Ui.MUTED, 400, 1.45f, 62), 29);
         add(body, Ui.action(this, "Reconnect and transcribe", true, () -> sendRecording(false)), 39);
-        add(body, Ui.action(this, "Change engine", false, () -> show(Page.CONNECT)), 12);
+        add(body, Ui.action(this, "Change engine", false, () -> show(Page.WELCOME)), 12);
         add(body, centered("Audio is sent only when you reconnect.", 11, Ui.MUTED, 400, 22), 9);
         if (!recordingError.isEmpty()) add(body, line(recordingError, 12, Ui.AMBER, 400, 1.45f, 20), 8);
         space(body, 24);
     }
 
     private void modelScreen(LinearLayout body) {
-        boolean installed = preferences.modelInstalled();
-        String size = preferences.modelSize() > 0 ? Math.round(preferences.modelSize() / 1_000_000f) + " MB" : "";
-        add(body, Ui.caption(this, "SPEECH MODEL"), 23);
-        add(body, line(installed ? "Model on\nyour engine" : "Set up a model\non your engine",
-                28, Ui.TEXT, 600, 1.3f, 84), 24);
-        add(body, line(installed ? engineName() + " transcribes your recordings."
-                        : engineName() + " needs a speech model to\ntranscribe your recordings.",
-                14, Ui.MUTED, 400, 1.45f, 68), 17);
-        LinearLayout card = Ui.card(this, Ui.SELECTED, 20);
-        card.setMinimumHeight(dp(this, 154));
-        add(card, line(preferences.modelName(), 21, Ui.TEXT, 600, 1.3f, 32), 0);
-        add(card, line(size.isEmpty() ? (installed ? "Ready" : "Speech model")
-                : size + (installed ? " · Ready" : ""), 13, Ui.MUTED, 500, 1.45f, 24), 8);
-        add(card, line((installed ? "Installed on " : "Download to ") + engineName() + ".\nNo model is stored on your phone.",
-                12, Ui.MUTED, 400, 1.45f, 40), 12);
-        add(body, card, 24);
-        if (!installed) {
-            add(body, line("Requires model management access\non the connected engine.", 12, Ui.MUTED, 400, 1.45f, 54), 30);
-            String label = checking ? "Downloading to engine…" : "Download to engine" + (size.isEmpty() ? "" : " · " + size);
-            TextView action = Ui.action(this, label, true, this::downloadModel);
-            action.setEnabled(!checking);
-            add(body, action, 19);
-        } else if (preferences.needsVoiceSetup()) {
-            add(body, Ui.action(this, "Continue setup", true, () -> show(nextSetupPage())), 24);
+        boolean onboarding = preferences.needsVoiceSetup();
+        if (preparingModel != null) {
+            intro(body, "SPEECH MODEL", "Preparing your\nspeech model", preparingModel + " is being set up on " + engineName() + ".");
+            add(body, infoCard("Setting up on your engine", "Downloads stay on your engine. No model files are stored on this phone.", 105), 24);
+            addModelProgress(body);
+            return;
         }
-        if (!connectionError.isEmpty()) add(body, line(connectionError, 13, Ui.AMBER, 500, 1.45f, 24), 8);
-        add(body, Ui.action(this, "Back to Settings", false, () -> show(Page.SETTINGS)), 12);
+        intro(body, onboarding ? "STEP 3 OF 3" : "SPEECH MODEL", "Choose a speech\nmodel",
+                "The model runs on " + engineName() + ". Choosing another model changes what this engine uses for dictation.");
+        String language = preferences.language();
+        add(body, settingRow(GLOBE, "Speech language", languageName(language), 72, Ui.MUTED, true, false,
+                this::chooseLanguage), 16);
+        if (!connectionError.isEmpty()) add(body, line(connectionError, 13, Ui.AMBER, 500, 1.45f, 24), 16);
+        if (modelChoices == null) {
+            if (connectionError.isEmpty()) {
+                add(body, line("Checking available models…", 13, Ui.MUTED, 400, 1.45f, 24), 18);
+                addModelProgress(body);
+            } else {
+                add(body, Ui.action(this, "Try again", true, this::verifySavedEngine), 18);
+            }
+        } else {
+            List<VoiceModels.Model> suggestions = VoiceModels.recommend(modelChoices, preferences.languages(), language);
+            if (suggestions.isEmpty()) {
+                add(body, infoCard("No compatible models", "Choose another language or check the Voice catalog on your engine.", 96), 16);
+            } else {
+                add(body, Ui.caption(this, "RECOMMENDED MODELS"), 24);
+                for (VoiceModels.Model model : suggestions) add(body, modelCard(model), 12);
+            }
+            if (!connectionError.isEmpty()) {
+                add(body, Ui.textAction(this, "Refresh models", this::verifySavedEngine), 10);
+            }
+        }
+        add(body, Ui.textAction(this, onboarding ? "Back to voice test" : "Back to Settings", this::leaveModelSelection), 18);
         space(body, 24);
     }
 
-    private void downloadModel() {
+    private LinearLayout modelCard(VoiceModels.Model model) {
+        boolean active = preferences.modelInstalled() && model.id().equals(preferences.model());
+        LinearLayout card = Ui.card(this, active ? Ui.SELECTED : Ui.SURFACE, 16);
+        add(card, line(model.name(), 17, Ui.TEXT, 600, 1.35f, 24), 0);
+        String state = active ? "Current model" : model.installed() ? "Installed on engine" : "Download to engine";
+        if (model.bytes() > 0) state = Math.round(model.bytes() / 1_000_000.0) + " MB · " + state;
+        add(card, line(state, 12, active ? Ui.GREEN : Ui.MUTED, 500, 1.35f, 21), 6);
+        add(card, line(model.description(), 12, Ui.MUTED, 400, 1.35f, 21), 4);
+        TextView choose = Ui.action(this, model.installed() || active ? "Use this model" : "Download and use",
+                "whisper-base".equals(model.id()), () -> useModel(model));
+        choose.setContentDescription(choose.getText() + " · " + model.name());
+        choose.setEnabled(!checking && (!active || preferences.needsVoiceSetup()));
+        add(card, choose, 12);
+        return card;
+    }
+
+    private void addModelProgress(LinearLayout body) {
+        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(Ui.GREEN));
+        add(body, progress, 16);
+    }
+
+    private void leaveModelSelection() {
+        if (preparingModel != null) return;
+        if (preferences.needsVoiceSetup()) {
+            preferences.restartVoiceTest();
+            show(Page.VOICE);
+        } else show(Page.SETTINGS);
+    }
+
+    private void useModel(VoiceModels.Model model) {
         EngineClient.Endpoint endpoint = preferences.endpoint();
         if (endpoint == null || checking) return;
-        String model = preferences.model();
+        String language = preferences.language();
         checking = true;
+        preparingModel = model.name();
         connectionError = "";
         int generation = ++checkGeneration;
         render();
         connectionCheck = network.submit(() -> {
             try {
-                var result = EngineClient.downloadModel(endpoint, model);
+                var result = EngineClient.useModel(endpoint, model.id(), language);
                 ui.post(() -> {
                     if (generation != checkGeneration) return;
                     checking = false;
+                    preparingModel = null;
+                    engineOnline = true;
                     preferences.saveEngine(endpoint, result);
-                    page = pendingAudio != null ? Page.RESTORE : preferences.needsVoiceSetup() ? nextSetupPage() : Page.MODEL;
-                    render();
+                    boolean onboarding = preferences.needsVoiceSetup();
+                    if (onboarding) preferences.finishVoiceSetup();
+                    if (pendingAudio != null) show(Page.RESTORE);
+                    else if (onboarding) show(nextSetupPage());
+                    else {
+                        modelChoices = result.models();
+                        render();
+                    }
                 });
             } catch (InterruptedException cancelled) {
                 Thread.currentThread().interrupt();
@@ -970,11 +1064,20 @@ public final class MainActivity extends Activity {
                 ui.post(() -> {
                     if (generation != checkGeneration) return;
                     checking = false;
-                    connectionError = error.getMessage() == null ? "The engine could not download the model." : error.getMessage();
+                    preparingModel = null;
+                    connectionError = modelError(error);
                     render();
                 });
             }
         });
+    }
+
+    private static String modelError(Exception error) {
+        if (error.getClass() == java.io.IOException.class || error instanceof EngineClient.Unavailable
+                || error instanceof CloudClient.Failure) {
+            if (error.getMessage() != null) return error.getMessage();
+        }
+        return "Could not set up the speech model. Check the engine and try again.";
     }
 
     private void historyScreen(LinearLayout body) {
@@ -1193,7 +1296,7 @@ public final class MainActivity extends Activity {
         checking = true;
         connectionError = "";
         int generation = ++checkGeneration;
-        if (finishSetup) render();
+        if (finishSetup || page == Page.MODEL) render();
         connectionCheck = network.submit(() -> {
             try {
                 EngineClient.Status status = EngineClient.inspect(endpoint);
@@ -1204,9 +1307,10 @@ public final class MainActivity extends Activity {
                     boolean firstConnection = preferences.endpoint() == null;
                     preferences.saveEngine(endpoint, status);
                     if (finishSetup) {
-                        if (firstConnection) preferences.storage.edit().putBoolean("voice_setup_pending", true).apply();
+                        if (firstConnection) preferences.beginVoiceSetup();
                         page = pendingAudio != null && status.installed() ? Page.RESTORE : nextSetupPage();
                     }
+                    if (page == Page.MODEL) modelChoices = status.models();
                     if (finishSetup || !(getCurrentFocus() instanceof EditText)) render();
                 });
             } catch (InterruptedException cancelled) {
@@ -1216,7 +1320,8 @@ public final class MainActivity extends Activity {
                     if (generation != checkGeneration) return;
                     checking = false;
                     engineOnline = false;
-                    connectionError = error.getMessage() == null ? "Cannot connect to the speech engine." : error.getMessage();
+                    connectionError = page == Page.MODEL ? modelError(error)
+                            : error.getMessage() == null ? "Cannot connect to the speech engine." : error.getMessage();
                     if (finishSetup || !(getCurrentFocus() instanceof EditText)) render();
                 });
             }
@@ -1228,6 +1333,7 @@ public final class MainActivity extends Activity {
         if (connectionCheck != null) connectionCheck.cancel(true);
         connectionCheck = null;
         checking = false;
+        preparingModel = null;
     }
 
     private interface Change { void onChange(String value); }

@@ -1,5 +1,6 @@
 mod audio;
 mod brand;
+mod cloud;
 mod component_preview;
 mod engine;
 #[cfg(target_os = "macos")]

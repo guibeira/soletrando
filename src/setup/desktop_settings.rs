@@ -1,9 +1,8 @@
-use gpui::{Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
 use gpui_kit::component::{input::Input, switch::Switch};
 
 use super::screens::{labeled, language_name, stack};
-use super::{RemoteForm, Setup};
-use crate::engine::saved_endpoint_fields;
+use super::{Page, Setup};
 use crate::settings::{EnginePreference, Preferences, ShortcutMode, default_recording_limit};
 use crate::ui::{Button, ButtonStyle, Field, Progress, panel, theme};
 
@@ -281,6 +280,7 @@ impl Setup {
         let target = match self.preferences.as_ref().map(|saved| &saved.engine) {
             Some(EnginePreference::Local) => "This computer",
             Some(EnginePreference::Remote { address }) => address,
+            Some(EnginePreference::Cloud { name, .. }) => name,
             None => "No saved engine",
         };
         let mut engine = panel()
@@ -306,120 +306,30 @@ impl Setup {
                         Button::new("reconnect", "Reconnect", ButtonStyle::Secondary).on_click(
                             cx.listener(|this, _, window, cx| this.restore_engine(window, cx)),
                         ),
-                        Button::new(
-                            "edit-engine",
-                            if self.engine_form.is_some() {
-                                "Close connection settings"
-                            } else {
-                                "Change engine"
-                            },
-                            ButtonStyle::Secondary,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_engine_form(window, cx)),
-                        ),
+                        Button::new("edit-engine", "Change engine", ButtonStyle::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open(Page::Engine, window, cx)
+                            })),
                     ]
                     .map(|button| div().w(px(210.)).child(button)),
                 ),
             );
         }
-        stack()
-            .child(engine)
-            .children(self.engine_form.as_ref().map(|form| {
-                panel()
-                    .child(labeled(
-                        "Connect another computer",
-                        "Enter the address and port of an iii engine running Voice.",
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(16.))
-                            .child(div().flex_1().min_w_0().child(Field {
-                                label: "Address",
-                                hint: "IP address or hostname.",
-                                input: form.address.clone(),
-                            }))
-                            .child(div().w(px(118.)).child(Field {
-                                label: "Port",
-                                hint: "Default is 49134.",
-                                input: form.port.clone(),
-                            })),
-                    )
-                    .when(!self.busy(), |section| {
-                        section.child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .flex_wrap()
-                                .child(
-                                    div().w(px(180.)).child(
-                                        Button::new(
-                                            "save-engine",
-                                            "Connect engine",
-                                            ButtonStyle::Primary,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.connect_remote(window, cx)
-                                            }),
-                                        ),
-                                    ),
-                                )
-                                .when(
-                                    !self.engine.as_ref().is_some_and(|engine| engine.is_local()),
-                                    |row| {
-                                        row.child(
-                                            div().w(px(180.)).child(
-                                                Button::new(
-                                                    "switch-to-local",
-                                                    "Set up locally",
-                                                    ButtonStyle::Secondary,
-                                                )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.connect_local(window, cx)
-                                                })),
-                                            ),
-                                        )
-                                    },
-                                ),
-                        )
-                    })
-            }))
-            .child(self.autostart_panel(cx))
-            .child(
-                panel()
-                    .child(labeled(
-                        "Floating indicator",
-                        "Follows your voice as you dictate.",
-                    ))
-                    .child(self.setting_switch(
-                        "indicator",
-                        "Show indicator",
-                        "Show while listening or when a dictation attempt fails to reach the engine.",
-                        |saved| saved.show_indicator,
-                        |saved, enabled| saved.show_indicator = enabled,
-                        cx,
-                    )),
-            )
-    }
-
-    fn toggle_engine_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.engine_form.take().is_none() {
-            let form = RemoteForm::new(window, cx);
-            if let Some(EnginePreference::Remote { address }) =
-                self.preferences.as_ref().map(|saved| &saved.engine)
-                && let Ok((host, port)) = saved_endpoint_fields(address)
-            {
-                form.address
-                    .update(cx, |input, cx| input.set_value(host, window, cx));
-                form.port.update(cx, |input, cx| {
-                    input.set_value(port.to_string(), window, cx)
-                });
-            }
-            self.engine_form = Some(form);
-        }
-        cx.notify();
+        stack().child(engine).child(self.autostart_panel(cx)).child(
+            panel()
+                .child(labeled(
+                    "Floating indicator",
+                    "Follows your voice as you dictate.",
+                ))
+                .child(self.setting_switch(
+                    "indicator",
+                    "Show indicator",
+                    "Show while listening or when a dictation attempt fails to reach the engine.",
+                    |saved| saved.show_indicator,
+                    |saved, enabled| saved.show_indicator = enabled,
+                    cx,
+                )),
+        )
     }
 
     fn shortcut_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -701,7 +611,6 @@ impl Setup {
                         ),
                 );
         }
-        let local = self.engine.as_ref().is_some_and(|engine| engine.is_local());
         let model = self
             .doctor
             .as_ref()
@@ -716,13 +625,22 @@ impl Setup {
                             .and_then(|doctor| doctor.stt.whisper_device.clone())
                             .map(|device| labeled("Processing device", device)),
                     )
-                    .when(self.engine.is_some() && !local, |card| {
-                        card.child("The remote engine administrator selects the active model.")
-                    }),
+                    .when(
+                        self.doctor
+                            .as_ref()
+                            .is_some_and(|doctor| !doctor.stt.installed),
+                        |card| {
+                            card.child(
+                                "Choose a speech model below before dictating on this engine.",
+                            )
+                        },
+                    ),
             )
-            .when(local, |body| {
-                body.child(self.models(cx))
-                    .when(!self.busy() && !self.model.is_empty(), |this| {
+            .child(speech)
+            .when(self.engine.is_some(), |body| {
+                body.child(self.models(cx)).when(
+                    !self.busy() && self.model_choice.is_some(),
+                    |this| {
                         this.child(
                             div().w(px(180.)).child(
                                 Button::new(
@@ -737,9 +655,9 @@ impl Setup {
                                 ),
                             ),
                         )
-                    })
+                    },
+                )
             })
-            .child(speech)
     }
 
     fn text_input_settings(&self, cx: &mut Context<Self>) -> Div {

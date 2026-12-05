@@ -1,3 +1,5 @@
+mod cloud_flow;
+mod cloud_screens;
 mod desktop_settings;
 mod flow;
 mod overlay;
@@ -22,8 +24,8 @@ use gpui_kit::{
 use tokio::runtime::Handle;
 
 use crate::audio::{Capture, Microphone};
-use crate::engine::{Catalog, Doctor, ProgressUpdate, Voice};
-use crate::settings::{Paths, Preferences, ShortcutMode};
+use crate::engine::{Catalog, Doctor, ProgressUpdate, Voice, saved_endpoint_fields};
+use crate::settings::{EnginePreference, Paths, Preferences, ShortcutMode};
 use crate::ui::{Button, ButtonStyle, ChoiceCard, Field, Icon, Notice, Status, icon, panel, theme};
 use desktop_settings::SettingsSection;
 
@@ -46,6 +48,7 @@ enum Page {
     Engine,
     Local,
     Remote(RemoteForm),
+    Cloud,
     Confirm,
     Microphone,
     #[cfg(target_os = "macos")]
@@ -130,6 +133,7 @@ pub(crate) struct Setup {
     show_language_field: bool,
     language: String,
     model: String,
+    model_choice: Option<String>,
     capture: Option<Capture>,
     meter: [u8; 12],
     capture_task: Option<Task<()>>,
@@ -149,7 +153,7 @@ pub(crate) struct Setup {
     dictating: bool,
     preferences: Option<Preferences>,
     settings_section: SettingsSection,
-    engine_form: Option<RemoteForm>,
+    cloud: cloud_flow::CloudFlow,
     shortcut_test: Entity<InputState>,
     connecting: bool,
     connection_error: Option<String>,
@@ -241,6 +245,7 @@ impl Setup {
             show_language_field: false,
             language,
             model,
+            model_choice: None,
             capture: None,
             meter: [0; 12],
             capture_task: None,
@@ -259,7 +264,7 @@ impl Setup {
             dictating: false,
             preferences,
             settings_section: SettingsSection::Shortcut,
-            engine_form: None,
+            cloud: cloud_flow::CloudFlow::default(),
             shortcut_test,
             connecting: false,
             connection_error: None,
@@ -284,31 +289,66 @@ impl Setup {
     }
 
     fn engine_choices(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let min_height = if compact { 236.0 } else { 338.0 };
+        let min_height = if compact { 236.0 } else { 284.0 };
+        let local_in_use = self.preferences.is_some()
+            && self.engine.as_ref().is_some_and(|engine| engine.is_local());
+        let mut local_action = Button::new(
+            "setup-locally",
+            if local_in_use {
+                "Current engine"
+            } else {
+                "Set up locally"
+            },
+            ButtonStyle::Primary,
+        );
+        if !local_in_use {
+            local_action = local_action
+                .on_click(cx.listener(|this, _, window, cx| this.open(Page::Local, window, cx)));
+        }
         let local = ChoiceCard {
             icon: Icon::Computer,
-            title: "Set up this computer",
-            description: "Install the iii engine, Voice Worker, and speech components.",
-            detail: "Process audio on this computer. Then connect your other devices.",
-            status: Some(Status("This computer")),
+            title: "Set up locally",
+            description: "Install the iii engine and Voice Worker on this computer.",
+            detail: "",
+            status: None,
             featured: true,
             min_height,
-            action: Button::new("setup-locally", "Set up locally", ButtonStyle::Primary)
-                .on_click(cx.listener(|this, _, window, cx| this.open(Page::Local, window, cx))),
+            action: local_action,
         };
         let remote = ChoiceCard {
             icon: Icon::Engine,
-            title: "Connect another computer",
-            description: "Use an iii engine with Voice Worker that is already running.",
-            detail: "Audio is processed on that computer. Keep it on and connected.",
+            title: "Address and port",
+            description: "Connect to an iii engine on another computer.",
+            detail: "",
             status: None,
             featured: false,
             min_height,
-            action: Button::new("connect-engine", "Connect engine", ButtonStyle::Secondary)
+            action: Button::new("connect-engine", "Enter address", ButtonStyle::Secondary)
                 .on_click(cx.listener(|this, _, window, cx| {
                     let form = RemoteForm::new(window, cx);
+                    if let Some(EnginePreference::Remote { address }) =
+                        this.preferences.as_ref().map(|saved| &saved.engine)
+                        && let Ok((host, port)) = saved_endpoint_fields(address)
+                    {
+                        form.address
+                            .update(cx, |input, cx| input.set_value(host, window, cx));
+                        form.port.update(cx, |input, cx| {
+                            input.set_value(port.to_string(), window, cx)
+                        });
+                    }
                     this.open(Page::Remote(form), window, cx);
                 })),
+        };
+        let cloud = ChoiceCard {
+            icon: Icon::Cloud,
+            title: "iii Cloud",
+            description: "Sign in and choose a Cloud Computer to process your voice.",
+            detail: "",
+            status: None,
+            featured: false,
+            min_height,
+            action: Button::new("use-cloud", "Use iii Cloud", ButtonStyle::Secondary)
+                .on_click(cx.listener(|this, _, window, cx| this.open_cloud(window, cx))),
         };
 
         div()
@@ -321,12 +361,20 @@ impl Setup {
                     .flex()
                     .gap(px(theme::GAP * 2.0))
                     .when(compact, |row| row.flex_col())
-                    .child(div().flex_1().min_w_0().child(local))
-                    .child(div().flex_1().min_w_0().child(remote)),
+                    .child(div().flex().items_stretch().flex_1().min_w_0().child(local))
+                    .child(
+                        div()
+                            .flex()
+                            .items_stretch()
+                            .flex_1()
+                            .min_w_0()
+                            .child(remote),
+                    )
+                    .child(div().flex().items_stretch().flex_1().min_w_0().child(cloud)),
             )
             .child(Notice {
-                title: "One computer, all your devices",
-                description: "Connect Mac, Windows, Linux, Android, and iOS to the same engine.",
+                title: "One engine, all your devices",
+                description: "Use the same engine from Soletrando on your other devices.",
             })
     }
 
@@ -340,7 +388,18 @@ impl Setup {
             .py(px(12.0))
             .border_t_1()
             .border_color(rgb(theme::BORDER));
+        if matches!(self.page, Page::Cloud) {
+            return self.cloud_footer(footer, cx);
+        }
         if matches!(self.page, Page::Engine) && self.job.is_none() {
+            if self.preferences.is_some() {
+                return footer.child(
+                    div().w(px(120.)).child(
+                        Button::new("back", "Back", ButtonStyle::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                    ),
+                );
+            }
             return footer.justify_center().child(
                 div()
                     .text_size(px(theme::SMALL))

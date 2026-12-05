@@ -13,14 +13,25 @@ bash android/build.sh
 
 ## Dictate
 
-1. In Soletrando, enter the address and port of an iii engine running Voice with an installed Whisper model. The default port is `49134`. Use a `wss://` prefix for a TLS endpoint.
+1. In **Choose your engine**, select **Address and port** or **iii Cloud**. To change engines later, tap the current engine in **Settings**.
 2. Allow microphone access and confirm the language from a voice test, or select it from the language list. In Android Accessibility settings, enable **Soletrando floating mic**. Android may require **Allow restricted settings** in App info for a sideloaded APK.
 3. Open a normal text field. Tap the microphone, speak, and tap **OK**. Soletrando sends one WAV to the connected Voice Worker, then inserts the response at the cursor. **Cancel** discards the recording. **Retry** keeps the confirmed audio available when the engine fails.
 
 The floating control uses the Android accessibility input method and stays out of password fields. Audio remains in memory while recording and is sent only after confirmation. **Settings** includes the active model, language, microphone access, a floating mic switch, and optional history stored on the device. Tap the **Floating mic** card to open **Position and size** and adjust the button with a live preview. You can also drag the button while it is idle. Soletrando saves the position and size on the device.
 
-You can also record from **Dictate**. Tap the microphone, speak, and tap **Finish recording**. Review and edit the result before using **Copy text** or **Share**. If the engine disconnects after confirmation, the app keeps the recording in memory for **Reconnect and transcribe**. The **Engine model** screen can request a download of the configured model when the engine grants that access.
+You can also record from **Dictate**. Tap the microphone, speak, and tap **Finish recording**. Review and edit the result before using **Copy text** or **Share**. If the engine disconnects after confirmation, the app keeps the recording in memory for **Reconnect and transcribe**. To switch the engine's active Whisper model, open **Settings → Engine model**. The engine must allow model and configuration changes.
 
-The connection flow uses the address and port of the engine. The QR pairing board requires a desktop pairing flow.
+## Connect an engine
+
+- **Address and port** connects to your existing iii engine with Voice configured to use an embedded Whisper model. The default port is `49134`. Use a `wss://` prefix for TLS. Soletrando does not install Voice on a computer entered by address.
+- **iii Cloud** opens the browser for device approval. Return to Soletrando and pick a running Cloud Computer that you can open. If Voice is missing and the computer can add workers, tap **Install Voice Worker**. Soletrando installs it on the selected computer with embedded Whisper on the CPU. If installation is unavailable, ask someone who manages the computer to install or start Voice, then tap **Check again**.
+
+During the voice test, speak a short sentence in your language. Voice downloads Whisper Tiny on the engine if it needs it for language detection. This download does not change the active dictation model. Confirm or correct the detected language, then choose one of the compatible models that the engine lists. Soletrando downloads and activates only the model you choose for dictation.
+
+If the selected team has no computers, tap **Create a computer** to open its setup page in the browser. When the computer is running, return to Soletrando and tap **Refresh**.
+
+The current engine stays selected until you confirm the new connection. The QR pairing board still requires a desktop pairing flow.
+
+Run the Android connection and installation tests with `bash android/build.sh :app:testDebugUnitTest`. The tests simulate Cloud and engine replies without modifying a real computer.
 
 The app bundles Inter 4.1 under its SIL Open Font License in `app/src/main/assets/Inter-OFL.txt`.

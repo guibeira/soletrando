@@ -48,7 +48,8 @@ public final class DictationService extends AccessibilityService {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsChanged = (storage, name) -> {
-        if ("address".equals(name) || "port".equals(name) || Preferences.FLOATING_MIC.equals(name)) {
+        if ("address".equals(name) || "port".equals(name) || Preferences.CLOUD_ENGINE.equals(name)
+                || Preferences.FLOATING_MIC.equals(name)) {
             discard();
             render();
         } else if (Preferences.MIC_APPEARANCE.equals(name)) {

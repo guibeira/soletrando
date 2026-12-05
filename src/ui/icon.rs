@@ -4,6 +4,7 @@ use gpui::{Pixels, Point, canvas, prelude::*, px, rgb};
 pub(crate) enum Icon {
     Computer,
     Engine,
+    Cloud,
     Lock,
     Info,
     Microphone,
@@ -75,6 +76,23 @@ pub(crate) fn icon(icon: Icon, edge: f32, color: u32) -> impl IntoElement {
                     &[(6.0, 6.5), (8.0, 6.5)],
                     &[(6.0, 17.5), (8.0, 17.5)],
                 ],
+                Icon::Cloud => &[&[
+                    (6.0, 18.0),
+                    (3.5, 17.0),
+                    (2.5, 14.5),
+                    (3.0, 12.0),
+                    (5.5, 10.5),
+                    (7.0, 7.0),
+                    (10.5, 5.0),
+                    (14.5, 5.5),
+                    (17.5, 8.0),
+                    (18.5, 10.5),
+                    (21.0, 11.5),
+                    (22.0, 14.0),
+                    (21.0, 16.5),
+                    (18.5, 18.0),
+                    (6.0, 18.0),
+                ]],
                 Icon::Lock => &[
                     &[
                         (4.0, 10.0),

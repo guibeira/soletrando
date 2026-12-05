@@ -2,6 +2,16 @@
 
 Soletrando is a GPUI Kit desktop client for dictation through an iii engine that runs Voice. It supports Linux x86-64 with glibc and macOS 13 or newer on Apple Silicon and Intel.
 
+## Choose an engine
+
+- **Set up locally** installs the iii engine and Voice Worker on this computer.
+- **Address and port** connects to an iii engine that already runs Voice with embedded Whisper.
+- **iii Cloud** opens the browser for device approval. Choose a team and a running Cloud Computer you can access. If you need one, select **Add a computer** to open the team's creation page. Return to Soletrando and select **Refresh** when it is running.
+
+If Voice Worker is missing and the Cloud Computer allows installation, select **Install Voice Worker**. Soletrando adds Voice to that computer with embedded Whisper on the CPU. It does not install Voice on your desktop. If installation is unavailable, ask a computer admin to install or start Voice.
+
+To switch an existing connection, open **Settings → General → Change engine**. Soletrando keeps your current connection until you confirm the replacement. The Cloud session is stored in a separate file with access only for your local user.
+
 The [Android app](android/README.md) uses the same Voice Worker through a floating microphone next to editable text.
 
 ## Install on macOS
@@ -37,11 +47,13 @@ cargo run --locked
 The app uses `pw-dump` and `pw-record` from the desktop's PipeWire tools for microphone discovery and capture. Local inference needs a CPU with AVX2, FMA, F16C, BMI2, and SSE4.2. Voice selects its compute device on the engine host. The local installer downloads and verifies pinned iii and Voice binaries in the user's data directory. Whisper is in the Voice binary.
 
 ```text
-Choose an engine -> Test microphone -> Confirm language
-                 -> Prepare model -> First dictation -> Desktop settings
+Choose an engine -> Test microphone -> Record a voice sample
+                 -> Confirm language -> Choose a model -> First dictation
 ```
 
 After **Finish setup**, Soletrando opens Desktop Settings. Later launches open the same window and reconnect to the saved engine in the background. If the engine is offline, use **General → Reconnect** or **Change engine** to update its address.
+
+On Linux and macOS, Voice downloads Whisper Tiny on the engine during the voice test if it needs Tiny to detect the language. The test does not change the active model. Confirm or correct the result, then choose a model from the engine's catalog. Soletrando downloads the model you choose if it is missing. You can also switch models in **Settings → Transcription**.
 
 The local engine listens on `127.0.0.1`. It runs while the app is open. **Start when I sign in** opens the app and restores the saved connection on the next desktop login. The app stores preferences and optional dictation history in `$XDG_CONFIG_HOME/soletrando` and the runtime, models, and logs in `$XDG_DATA_HOME/soletrando`, with the standard XDG fallback directories.
 
@@ -49,7 +61,7 @@ On a Linux desktop with a system tray, **Close** minimizes the window and keeps 
 
 ## Connect to a remote engine
 
-Enter an IP address or hostname in **Address** and the iii listener port in **Port**. The default port is `49134`. For a TLS endpoint, include `wss://` in the address. The engine needs Voice 0.3.0 or newer, with the Whisper backend selected and the Voice APIs accessible without a client token. The operator controls the model. The app saves the endpoint and reconnects when it opens again.
+Enter an IP address or hostname in **Address** and the iii listener port in **Port**. The default port is `49134`. For a TLS endpoint, include `wss://` in the address. The engine needs Voice 0.3.0 or newer, with the Whisper backend selected and the Voice APIs accessible without a client token. The engine must allow model management to download or switch models. Changing the active model affects other clients that use the engine. The app saves the endpoint and reconnects when it opens again.
 
 ## Dictate
 

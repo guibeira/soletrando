@@ -19,6 +19,7 @@ Run dictation from a GPUI desktop client. The selected iii engine hosts Voice an
 - [x] 2026-12-01. Built both macOS architectures and packaged a universal app. Checked the ad hoc signature hashes and bundle metadata for both slices.
 - [x] 2026-12-02. Tested the packaged Apple Silicon app with a physical microphone and a focused TextEdit document. [macOS QA results and reproduction steps](QA-macOS.md)
 - [x] 2026-12-02. Renewed Accessibility for the installed macOS app and verified that hold and toggle both insert at the TextEdit caret and preserve the clipboard.
+- [x] 2026-12-05. Applied the shared desktop voice-test and model-selection flow. Voice obtains Tiny for detection without changing the active model. Linux integration verified a later model switch over a direct connection. Checked Apple Silicon and Intel targets.
 - [ ] Resolve the local macOS engine restart and language detection failures, and verify the indicator colors visually.
 
 ## Surprises & Discoveries
@@ -46,6 +47,8 @@ The shortcut emitted one press and one release while held in Xvfb. The IBus inte
 
 ## Android dictation
 
+- [ ] Follow up on the requested sign-in guard in the app. Keep it separate from the Android speech-model onboarding change and confirm which app flow should get the same protection as the Android device-code retry.
+- [x] 2026-12-05. The Android voice test now lets Voice obtain Tiny for language detection and waits for the user to choose a dictation model. Verified the full UI flow with a test engine and a Portuguese sample in the Android emulator.
 - [x] 2026-12-02. Updated the Android Penpot boards with reusable floating controls and the existing dark Soletrando theme.
 - [x] 2026-12-02. Added remote connection by address and port, microphone setup, Dictate, History, and Settings. The floating mic sends one recording when the user taps **OK**.
 - [x] 2026-12-02. Built and linted the debug APK. Tested connection, capture, confirmation, direct insertion, cancellation, and password focus on an Android 15 emulator with a running iii and Voice Worker. Verified that the external editor kept its keyboard and clipboard contents.

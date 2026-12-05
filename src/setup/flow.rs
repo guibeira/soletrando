@@ -9,20 +9,25 @@ use tokio::task::JoinHandle;
 
 use super::{Page, SettingsSection, Setup};
 use crate::audio::{self, Capture, Microphone};
-use crate::engine::{Catalog, Doctor, ProgressUpdate, Voice, endpoint, saved_endpoint_fields};
+use crate::cloud::Session;
+use crate::engine::{
+    Catalog, CloudAction, CloudProbe, Doctor, ProgressUpdate, Voice, endpoint,
+    saved_endpoint_fields,
+};
 use crate::settings::{EnginePreference, Preferences, ShortcutMode, default_recording_limit};
 use crate::shortcut::{self, ShortcutEvent};
 use crate::ui::FloatingIndicator;
 
 type Updates = watch::Sender<ProgressUpdate>;
 
-enum ConnectionPurpose {
+pub(super) enum ConnectionPurpose {
     Onboard,
+    CloudOnboard,
     Restore,
     Change,
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Connected(
         Arc<Voice>,
         Catalog,
@@ -33,9 +38,10 @@ enum Outcome {
     LocalEngineStopped(anyhow::Error),
     Microphones(Vec<Microphone>),
     MicrophoneTested,
-    Language(String, Option<Catalog>),
+    Language(String, Option<Catalog>, Option<Doctor>),
     ModelReady(Doctor, Option<Catalog>),
     Dictated(String, Doctor, Option<Result<()>>),
+    Cloud(super::cloud_flow::CloudEvent),
 }
 
 struct Job(JoinHandle<Result<Outcome>>);
@@ -47,7 +53,7 @@ impl Drop for Job {
 }
 
 impl Setup {
-    fn run<F, Work>(
+    pub(super) fn run<F, Work>(
         &mut self,
         label: &'static str,
         window: &Window,
@@ -100,36 +106,44 @@ impl Setup {
         match result {
             Ok(Outcome::Connected(engine, catalog, doctor, microphones, purpose)) => {
                 let local = engine.is_local();
+                let needs_model = !doctor.stt.installed;
                 let model = doctor.stt.model.clone();
-                if matches!(purpose, ConnectionPurpose::Change) {
-                    if let Err(error) = self.save_preferences(|saved| {
+                if matches!(purpose, ConnectionPurpose::Change)
+                    && let Err(error) = self.save_preferences(|saved| {
                         saved.engine = engine.preference();
                         saved.model.clone_from(&model);
-                    }) {
+                    })
+                {
+                    if matches!(self.page, Page::Cloud) {
+                        self.cloud_failed(error, window, cx);
+                    } else {
                         self.error = Some(format!("{error:#}"));
-                        cx.notify();
-                        return;
                     }
-                    self.engine_form = None;
+                    cx.notify();
+                    return;
                 }
                 self.model = model;
+                self.model_choice = None;
                 self.engine = Some(engine.clone());
                 self.watch_engine(engine, window, cx);
                 self.catalog = Some(catalog);
                 self.doctor = Some(doctor);
                 self.microphones = microphones;
-                if matches!(purpose, ConnectionPurpose::Onboard) {
-                    self.open(
-                        if local {
-                            Page::Microphone
-                        } else {
-                            Page::Confirm
-                        },
-                        window,
-                        cx,
-                    );
+                match purpose {
+                    ConnectionPurpose::Onboard if !local => self.open(Page::Confirm, window, cx),
+                    ConnectionPurpose::Onboard | ConnectionPurpose::CloudOnboard => {
+                        self.open(Page::Microphone, window, cx);
+                    }
+                    ConnectionPurpose::Change => {
+                        if needs_model {
+                            self.settings_section = SettingsSection::Transcription;
+                        }
+                        self.open(Page::Settings, window, cx);
+                    }
+                    ConnectionPurpose::Restore => {}
                 }
             }
+            Ok(Outcome::Cloud(event)) => self.cloud_completed(event, window, cx),
             Ok(Outcome::LocalEngineStopped(error)) => {
                 self.engine_watch = None;
                 self.engine = None;
@@ -139,22 +153,25 @@ impl Setup {
             }
             Ok(Outcome::Microphones(devices)) => self.microphones = devices,
             Ok(Outcome::MicrophoneTested) => self.microphone_tested = true,
-            Ok(Outcome::Language(language, catalog)) => {
+            Ok(Outcome::Language(language, catalog, doctor)) => {
                 self.detected = Some(language);
                 if let Some(catalog) = catalog {
                     self.catalog = Some(catalog);
                 }
+                if let Some(doctor) = doctor {
+                    self.doctor = Some(doctor);
+                }
             }
             Ok(Outcome::ModelReady(doctor, catalog)) => {
+                self.model.clone_from(&doctor.stt.model);
+                self.model_choice = None;
                 self.doctor = Some(doctor);
                 if let Some(catalog) = catalog {
                     self.catalog = Some(catalog);
                 }
                 if matches!(self.page, Page::Settings) {
-                    let model = self.doctor.as_ref().map(|doctor| doctor.stt.model.clone());
-                    if let Some(model) = model
-                        && let Err(error) = self.save_preferences(|saved| saved.model = model)
-                    {
+                    let model = self.model.clone();
+                    if let Err(error) = self.save_preferences(|saved| saved.model = model) {
                         self.error = Some(format!("{error:#}"));
                     }
                 } else {
@@ -188,6 +205,8 @@ impl Setup {
                     self.show_engine_offline(window, cx);
                 } else if was_connecting && matches!(self.page, Page::Settings) {
                     self.connection_error = Some(format!("{error:#}"));
+                } else if matches!(self.page, Page::Cloud) {
+                    self.cloud_failed(error, window, cx);
                 } else {
                     self.error = Some(format!("{error:#}"));
                 }
@@ -301,11 +320,25 @@ impl Setup {
                     }
                 }
             }
+            EnginePreference::Cloud { address, name } => {
+                let file = self.paths.cloud_session();
+                self.connecting = true;
+                self.run("Checking iii Cloud engine", window, cx, move |_| async move {
+                    let session = Session::load(&file)
+                        .await?
+                        .context("Open Change engine → iii Cloud to sign in again")?;
+                    let result = Voice::cloud(name, &address, &session, CloudAction::Check).await?;
+                    let CloudProbe::Ready(ready) = result else {
+                        anyhow::bail!("Voice Worker is not ready on this computer. Open Change engine → iii Cloud to check it");
+                    };
+                    Ok(cloud_connected(*ready, ConnectionPurpose::Restore).await)
+                });
+            }
         }
     }
 
     pub(super) fn connect_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let purpose = if matches!(self.page, Page::Settings) {
+        let purpose = if self.preferences.is_some() {
             ConnectionPurpose::Change
         } else {
             ConnectionPurpose::Onboard
@@ -341,15 +374,13 @@ impl Setup {
     }
 
     pub(super) fn connect_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (form, purpose) = match &self.page {
-            Page::Remote(form) => (form, ConnectionPurpose::Onboard),
-            Page::Settings => {
-                let Some(form) = self.engine_form.as_ref() else {
-                    return;
-                };
-                (form, ConnectionPurpose::Change)
-            }
-            _ => return,
+        let Page::Remote(form) = &self.page else {
+            return;
+        };
+        let purpose = if self.preferences.is_some() {
+            ConnectionPurpose::Change
+        } else {
+            ConnectionPurpose::Onboard
         };
         let url = match endpoint(&form.address.read(cx).value(), &form.port.read(cx).value()) {
             Ok(url) => url,
@@ -417,6 +448,7 @@ impl Setup {
             match self.save_preferences(|saved| saved.language.clone_from(&language)) {
                 Ok(()) => {
                     self.language = language;
+                    self.model_choice = None;
                     self.error = None;
                 }
                 Err(error) => self.error = Some(format!("{error:#}")),
@@ -443,20 +475,21 @@ impl Setup {
             return;
         }
         self.language = language;
+        self.model_choice = None;
         self.open(Page::Model, window, cx);
     }
 
     pub(super) fn prepare_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.clone() else {
+        let (Some(engine), Some(model)) = (self.engine.clone(), self.model_choice.clone()) else {
             return;
         };
-        let model = self.model.clone();
+        let language = self.language.clone();
         self.run(
             "Preparing speech model",
             window,
             cx,
             move |updates| async move {
-                let doctor = engine.prepare(&model, updates).await?;
+                let doctor = engine.prepare(&model, &language, updates).await?;
                 Ok(Outcome::ModelReady(doctor, engine.catalog().await.ok()))
             },
         );
@@ -501,6 +534,10 @@ impl Setup {
             _ => return,
         };
         self.error = None;
+        if matches!(self.page, Page::Language) {
+            self.detected = None;
+            self.show_language_field = false;
+        }
         self.copied = false;
         self.overlay_timer = None;
         self.close_overlay(cx);
@@ -608,12 +645,14 @@ impl Setup {
                     return;
                 };
                 self.run(
-                    "Detecting spoken language",
+                    "Setting up the voice test on your engine",
                     window,
                     cx,
                     move |_| async move {
+                        // Voice installs Tiny if necessary without changing its active dictation model.
                         let language = engine.detect(capture.finish().await?).await?;
-                        Ok(Outcome::Language(language, engine.catalog().await.ok()))
+                        let (catalog, doctor) = tokio::join!(engine.catalog(), engine.doctor());
+                        Ok(Outcome::Language(language, catalog.ok(), doctor.ok()))
                     },
                 );
             }
@@ -787,6 +826,10 @@ impl Setup {
     }
 
     pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Cloud) {
+            self.cloud_back(window, cx);
+            return;
+        }
         if self.job.take().is_some() {
             self.progress = None;
             self.connecting = false;
@@ -804,12 +847,13 @@ impl Setup {
             return;
         }
         let previous = match self.page {
-            Page::Engine | Page::Settings => return,
+            Page::Engine if self.preferences.is_some() => Page::Settings,
+            Page::Engine | Page::Settings | Page::Cloud => return,
             Page::Microphone
                 if self
                     .engine
                     .as_ref()
-                    .is_some_and(|engine| !engine.is_local()) =>
+                    .is_some_and(|engine| engine.is_direct_remote()) =>
             {
                 Page::Confirm
             }
@@ -823,7 +867,7 @@ impl Setup {
             Page::Model => Page::Language,
             Page::Dictation => Page::Model,
         };
-        if matches!(previous, Page::Engine) {
+        if matches!(previous, Page::Engine) && self.preferences.is_none() {
             self.engine_watch = None;
             self.engine = None;
             self.doctor = None;
@@ -833,6 +877,19 @@ impl Setup {
         }
         self.open(previous, window, cx);
     }
+}
+
+pub(super) async fn cloud_connected(
+    ready: crate::engine::VerifiedVoice,
+    purpose: ConnectionPurpose,
+) -> Outcome {
+    Outcome::Connected(
+        Arc::new(ready.engine),
+        ready.catalog,
+        ready.doctor,
+        audio::microphones().await.unwrap_or_default(),
+        purpose,
+    )
 }
 
 async fn connected(engine: Arc<Voice>, purpose: ConnectionPurpose) -> Result<Outcome> {

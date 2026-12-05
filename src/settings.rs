@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum EnginePreference {
     Local,
     Remote { address: String },
+    Cloud { address: String, name: String },
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -111,6 +112,10 @@ impl Paths {
 
     fn file(&self) -> PathBuf {
         self.settings_dir().join("preferences.json")
+    }
+
+    pub(crate) fn cloud_session(&self) -> PathBuf {
+        self.settings_dir().join("cloud-session.json")
     }
 
     pub(crate) fn load(&self) -> Result<Option<Preferences>> {

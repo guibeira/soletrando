@@ -23,6 +23,7 @@ use tokio::sync::watch;
 use url::Url;
 
 use crate::audio::Audio;
+use crate::cloud::{Session, engine_url};
 use crate::settings::{EnginePreference, Paths, atomic_write};
 
 #[cfg(not(target_os = "macos"))]
@@ -113,6 +114,58 @@ pub(crate) struct Catalog {
     pub(crate) whisper_languages: Vec<String>,
 }
 
+const SUGGESTED_MODELS: [&str; 3] = ["whisper-base", "whisper-tiny", "whisper-small"];
+
+impl Model {
+    fn suggestion_rank(&self) -> usize {
+        SUGGESTED_MODELS
+            .iter()
+            .position(|&id| id == self.id)
+            .unwrap_or(SUGGESTED_MODELS.len())
+    }
+
+    fn supports(&self, language: &str, whisper_languages: &[String]) -> bool {
+        let multilingual = self.languages.iter().any(|code| code == "multilingual");
+        if language == "auto" {
+            return multilingual;
+        }
+        let primary = language.split('-').next().unwrap_or(language);
+        multilingual && whisper_languages.iter().any(|code| code == primary)
+            || self.languages.iter().any(|code| {
+                code.split('-')
+                    .next()
+                    .is_some_and(|code| code.eq_ignore_ascii_case(primary))
+            })
+    }
+
+    pub(crate) fn recommendation(&self) -> &'static str {
+        match self.id.as_str() {
+            "whisper-base" => "Recommended · Balance of speed and accuracy",
+            "whisper-tiny" => "Fastest · Smallest download",
+            "whisper-small" => "More accurate · Needs more resources",
+            _ if self.installed => "Already on your engine",
+            _ => "Compatible speech model",
+        }
+    }
+}
+
+impl Catalog {
+    pub(crate) fn recommendations(&self, language: &str) -> Vec<&Model> {
+        let mut supported: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| model.supports(language, &self.whisper_languages))
+            .collect();
+        let suggested =
+            |model: &&Model| model.installed || model.suggestion_rank() < SUGGESTED_MODELS.len();
+        if supported.iter().any(suggested) {
+            supported.retain(suggested);
+        }
+        supported.sort_by_key(|model| (model.suggestion_rank(), model.size_bytes));
+        supported
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub(crate) struct Doctor {
     pub(crate) stt: SpeechStatus,
@@ -141,6 +194,7 @@ struct Transcript {
 
 #[derive(Deserialize)]
 struct Download {
+    id: String,
     installed: bool,
 }
 
@@ -158,16 +212,39 @@ pub(crate) struct Voice {
     _services: Option<LocalServices>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CloudAction {
+    Check,
+    Install,
+}
+
+pub(crate) enum CloudProbe {
+    Ready(Box<VerifiedVoice>),
+    Missing,
+    Unavailable,
+}
+
+pub(crate) struct VerifiedVoice {
+    pub(crate) engine: Voice,
+    pub(crate) catalog: Catalog,
+    pub(crate) doctor: Doctor,
+}
+
 impl Voice {
-    fn new(address: &Url, preference: EnginePreference, services: Option<LocalServices>) -> Self {
+    fn new(
+        address: &Url,
+        preference: EnginePreference,
+        services: Option<LocalServices>,
+        authorization: String,
+    ) -> Self {
         let options = InitOptions {
             identity: WorkerIdentityMode::Explicit,
             metadata: Some(WorkerMetadata {
                 name: format!("soletrando-{}", uuid::Uuid::new_v4()),
                 ..Default::default()
             }),
-            // Soletrando does not send a token inherited from the desktop session.
-            headers: Some(HashMap::from([("Authorization".into(), String::new())])),
+            // An explicit empty value keeps the SDK from inheriting a desktop CLI token.
+            headers: Some(HashMap::from([("Authorization".into(), authorization)])),
             ..InitOptions::default()
         };
         Self {
@@ -187,6 +264,10 @@ impl Voice {
         matches!(self.preference, EnginePreference::Local)
     }
 
+    pub(crate) fn is_direct_remote(&self) -> bool {
+        matches!(self.preference, EnginePreference::Remote { .. })
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         self.client.get_connection_state() == IIIConnectionState::Connected
     }
@@ -195,6 +276,7 @@ impl Voice {
         match &self.preference {
             EnginePreference::Local => "This computer".into(),
             EnginePreference::Remote { address, .. } => address.clone(),
+            EnginePreference::Cloud { name, .. } => name.clone(),
         }
     }
 
@@ -209,6 +291,7 @@ impl Voice {
                 address: url.to_string(),
             },
             None,
+            String::new(),
         );
         let status = engine.doctor().await.context(
             "Cannot reach Voice on this engine. Check the address, port, and server permissions",
@@ -222,6 +305,61 @@ impl Voice {
             .await
             .context("This engine needs Voice 0.3.0 or newer")?;
         Ok(engine)
+    }
+
+    pub(crate) async fn cloud(
+        name: String,
+        address: &str,
+        session: &Session,
+        action: CloudAction,
+    ) -> Result<CloudProbe> {
+        // Never attach the Cloud credential to a manually configured host.
+        let endpoint = engine_url(address)?;
+        let token = session.token()?;
+        let engine = Self::new(
+            &endpoint,
+            EnginePreference::Cloud {
+                name,
+                address: endpoint.to_string(),
+            },
+            None,
+            format!("Bearer {token}"),
+        );
+        engine.client.wait_until_registered(Duration::from_secs(10)).await
+            .map_err(|_| anyhow!("Cannot reach the Cloud Computer. Make sure it is running and that you can open it."))?;
+        match engine.doctor().await {
+            Ok(doctor) => return engine.verified_cloud_voice(doctor).await,
+            Err(error) if remote_code(&error, "function_not_found") => {}
+            Err(error) => return Err(error),
+        }
+        match provision_cloud_voice(&engine, action).await? {
+            Provision::Missing => return Ok(CloudProbe::Missing),
+            Provision::Unavailable => return Ok(CloudProbe::Unavailable),
+            Provision::Installed => {}
+        }
+        let doctor = engine
+            .doctor()
+            .await
+            .context("Voice Worker did not respond after installation")?;
+        engine.verified_cloud_voice(doctor).await
+    }
+
+    async fn verified_cloud_voice(self, doctor: Doctor) -> Result<CloudProbe> {
+        ensure!(
+            doctor.stt.backend == "whisper_cpp"
+                && !doctor.stt.model.is_empty()
+                && (!doctor.stt.installed || doctor.stt.problem.is_none()),
+            "Select a ready embedded Whisper model on this computer, then check again"
+        );
+        let catalog = self
+            .catalog()
+            .await
+            .context("This engine needs a compatible Voice Worker")?;
+        Ok(CloudProbe::Ready(Box::new(VerifiedVoice {
+            engine: self,
+            catalog,
+            doctor,
+        })))
     }
 
     pub(crate) async fn local(
@@ -324,6 +462,7 @@ impl Voice {
                 _iii: engine,
                 _lock: lock,
             }),
+            String::new(),
         );
         for attempt in 0..30 {
             if client.doctor().await.is_ok() {
@@ -367,11 +506,7 @@ impl Voice {
     }
 
     pub(crate) async fn catalog(&self) -> Result<Catalog> {
-        let mut result: Catalog = self.call("voice::models::list", json!({}), 8_000).await?;
-        result.models.retain(|model| {
-            model.kind == "whisper_ggml" && model.languages.iter().any(|language| language != "en")
-        });
-        Ok(result)
+        whisper_catalog(self).await
     }
 
     pub(crate) async fn detect(&self, audio: Audio) -> Result<String> {
@@ -396,68 +531,10 @@ impl Voice {
     pub(crate) async fn prepare(
         &self,
         model: &str,
+        language: &str,
         updates: watch::Sender<ProgressUpdate>,
     ) -> Result<Doctor> {
-        let status = self.doctor().await?;
-        ensure!(
-            self.is_local() || status.stt.model == model,
-            "The remote engine changed its active model. Reconnect to check the current model"
-        );
-        if !self.is_local() && status.stt.installed {
-            if let Some(problem) = &status.stt.problem {
-                bail!("{problem}");
-            }
-            return Ok(status);
-        }
-        progress(&updates, "Downloading model on the selected engine", 0, 0);
-        let download: Download = self
-            .call("voice::models::download", json!({"id":model}), 1_200_000)
-            .await
-            .context("The engine must allow model downloads")?;
-        ensure!(
-            download.installed,
-            "The engine did not finish installing this model"
-        );
-        if self.is_local() {
-            let response: Value = self
-                .call(
-                    "configuration::get",
-                    json!({"id":"voice", "raw":true}),
-                    5_000,
-                )
-                .await?;
-            let mut value = response
-                .get("value")
-                .cloned()
-                .filter(Value::is_object)
-                .context("Voice configuration is missing")?;
-            value["stt"]["backend"] = json!("whisper_cpp");
-            value["stt"]["whisper_cpp"]["model"] = json!(model);
-            value["stt"]["whisper_cpp"]["command"] = json!("");
-            let _: Value = self
-                .call(
-                    "configuration::set",
-                    json!({"id":"voice", "value":value}),
-                    8_000,
-                )
-                .await?;
-        }
-        progress(&updates, "Checking the active model", 0, 0);
-        for _ in 0..25 {
-            let status = self.doctor().await?;
-            if status.stt.backend == "whisper_cpp"
-                && status.stt.model == model
-                && status.stt.installed
-            {
-                if let Some(problem) = &status.stt.problem {
-                    bail!("{problem}");
-                }
-                progress(&updates, "Model installed", 1, 1);
-                return Ok(status);
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        bail!("Voice did not activate the selected model")
+        prepare_model(self, model, language, self.is_local(), &updates).await
     }
 
     pub(crate) async fn transcribe(
@@ -492,6 +569,283 @@ impl Voice {
         let doctor = self.doctor().await.unwrap_or(active);
         Ok((response.text, doctor))
     }
+}
+
+fn remote_code(error: &anyhow::Error, code: &str) -> bool {
+    error
+        .downcast_ref::<iii_sdk::Error>()
+        .and_then(iii_sdk::Error::code)
+        .is_some_and(|actual| code.eq_ignore_ascii_case(actual))
+}
+
+fn compose_unavailable(error: &anyhow::Error) -> bool {
+    [
+        "function_not_found",
+        "FORBIDDEN",
+        "UNAUTHORIZED",
+        "NO_COMPOSE_FILE",
+    ]
+    .iter()
+    .any(|code| remote_code(error, code))
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Provision {
+    Missing,
+    Unavailable,
+    Installed,
+}
+
+trait VoiceRpc {
+    fn invoke(
+        &self,
+        id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> impl std::future::Future<Output = Result<Value>> + Send;
+}
+
+impl VoiceRpc for Voice {
+    async fn invoke(&self, id: &str, payload: Value, timeout_ms: u64) -> Result<Value> {
+        self.call(id, payload, timeout_ms).await
+    }
+}
+
+async fn whisper_catalog(rpc: &impl VoiceRpc) -> Result<Catalog> {
+    let mut catalog: Catalog =
+        serde_json::from_value(rpc.invoke("voice::models::list", json!({}), 8_000).await?)
+            .context("Voice returned an invalid speech model catalog")?;
+    catalog.models.retain(|model| model.kind == "whisper_ggml");
+    Ok(catalog)
+}
+
+async fn speech_status(rpc: &impl VoiceRpc) -> Result<Doctor> {
+    serde_json::from_value(rpc.invoke("voice::doctor", json!({}), 2_000).await?)
+        .context("Voice returned an invalid speech status")
+}
+
+async fn prepare_model(
+    rpc: &impl VoiceRpc,
+    model: &str,
+    language: &str,
+    local: bool,
+    updates: &watch::Sender<ProgressUpdate>,
+) -> Result<Doctor> {
+    let current = speech_status(rpc).await?;
+    ensure!(
+        current.stt.backend == "whisper_cpp",
+        "Select the embedded Whisper backend on the engine first"
+    );
+    let catalog = whisper_catalog(rpc).await?;
+    let candidate = catalog.models.iter().find(|entry| entry.id == model);
+    let switching = current.stt.model != model;
+    if !switching
+        && current.stt.installed
+        && candidate.is_none_or(|entry| entry.supports(language, &catalog.whisper_languages))
+    {
+        if let Some(problem) = &current.stt.problem {
+            bail!("{problem}");
+        }
+        return Ok(current);
+    }
+    let candidate = candidate
+        .filter(|entry| entry.supports(language, &catalog.whisper_languages))
+        .context("This model is not available for the selected language")?;
+    let config_id = if switching && local {
+        // The local launcher supplies this identity to the worker.
+        Some("voice".to_owned())
+    } else if switching {
+        let identity = rpc
+            .invoke("voice::configuration-id", json!({}), 5_000)
+            .await
+            .map_err(|_| {
+                anyhow!("This engine did not allow Soletrando to resolve the Voice configuration")
+            })?;
+        Some(
+            identity["id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .context("Voice did not identify its settings on this engine")?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    if !candidate.installed || !switching {
+        progress(updates, "Downloading model on the selected engine", 0, 0);
+        let result = rpc
+            .invoke("voice::models::download", json!({"id":model}), 1_200_000)
+            .await
+            .context("The engine must allow model downloads")?;
+        let download: Download =
+            serde_json::from_value(result).context("Voice returned an invalid download status")?;
+        ensure!(
+            download.id == model && download.installed,
+            "The engine did not finish installing this model"
+        );
+    }
+    if let Some(id) = config_id.as_deref() {
+        progress(updates, "Activating the selected speech model", 0, 0);
+        let fresh = speech_status(rpc).await?;
+        ensure!(
+            fresh.stt.backend == "whisper_cpp"
+                && (fresh.stt.model == current.stt.model || fresh.stt.model == model),
+            "The engine changed its active model. Reconnect and try again"
+        );
+        if fresh.stt.model != model {
+            set_whisper_model(rpc, id, model).await?;
+        }
+    }
+    progress(updates, "Checking the active model", 0, 0);
+    for _ in 0..25 {
+        let status = speech_status(rpc).await?;
+        if status.stt.backend == "whisper_cpp" && status.stt.model == model && status.stt.installed
+        {
+            if let Some(problem) = &status.stt.problem {
+                bail!("{problem}");
+            }
+            progress(updates, "Model ready", 1, 1);
+            return Ok(status);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    bail!("Voice did not activate the selected model. Check the engine settings")
+}
+
+async fn set_whisper_model(rpc: &impl VoiceRpc, id: &str, model: &str) -> Result<()> {
+    let mut response = rpc
+        .invoke("configuration::get", json!({"id":id, "raw":true}), 8_000)
+        .await
+        .map_err(|_| anyhow!("The engine did not allow Soletrando to read the Voice settings"))?;
+    // Keep unresolved references and all other settings from the same entry.
+    let mut value = response
+        .get_mut("value")
+        .map(Value::take)
+        .context("Voice did not return its settings")?;
+    let stt = value
+        .get_mut("stt")
+        .and_then(Value::as_object_mut)
+        .context("Voice did not return its speech settings")?;
+    let whisper = stt.entry("whisper_cpp").or_insert_with(|| json!({}));
+    let whisper = whisper
+        .as_object_mut()
+        .context("Voice did not return its Whisper settings")?;
+    whisper.insert("model".into(), json!(model));
+    rpc.invoke("configuration::set", json!({"id":id,"value":value}), 8_000)
+        .await
+        .map_err(|_| {
+            anyhow!("The engine did not allow Soletrando to save the selected Voice model")
+        })?;
+    Ok(())
+}
+
+async fn install_target(rpc: &impl VoiceRpc) -> Result<Option<String>> {
+    let result = async {
+        let registry = rpc
+            .invoke(
+                "engine::functions::list",
+                json!({"prefix":"compose::add"}),
+                10_000,
+            )
+            .await?;
+        if !has_compose_add(&registry) {
+            return Ok(None);
+        }
+        let status = rpc.invoke("compose::status", json!({}), 10_000).await?;
+        Ok(voice_install_target(&status).map(str::to_owned))
+    }
+    .await;
+    match result {
+        Err(error) if compose_unavailable(&error) => Ok(None),
+        other => other,
+    }
+}
+
+async fn provision_cloud_voice(rpc: &impl VoiceRpc, action: CloudAction) -> Result<Provision> {
+    let Some(file) = install_target(rpc).await? else {
+        return Ok(Provision::Unavailable);
+    };
+    if action == CloudAction::Check {
+        return Ok(Provision::Missing);
+    }
+    let operation = uuid::Uuid::new_v4().to_string();
+    let accepted = match rpc
+        .invoke(
+            "compose::add",
+            voice_install_request(&file, &operation),
+            30_000,
+        )
+        .await
+    {
+        Ok(value) => value,
+        Err(error) if compose_unavailable(&error) => return Ok(Provision::Unavailable),
+        Err(error) => return Err(error),
+    };
+    ensure!(
+        accepted["operation_id"] == operation && accepted["status"] == "accepted",
+        "Could not confirm the installation. Check the computer before trying again"
+    );
+    tokio::time::timeout(Duration::from_secs(600), async {
+        loop {
+            let update = rpc
+                .invoke(
+                    "compose::operation",
+                    json!({"operation_id":operation}),
+                    10_000,
+                )
+                .await?;
+            match update["status"].as_str() {
+                Some("succeeded") => return Ok(Provision::Installed),
+                Some("failed" | "cancelled") => {
+                    bail!("The computer did not finish installing Voice Worker")
+                }
+                Some("running") => tokio::time::sleep(Duration::from_secs(2)).await,
+                _ => bail!(
+                    "Could not check installation progress. Check the computer before trying again"
+                ),
+            }
+        }
+    })
+    .await
+    .context(
+        "Installation is taking longer than expected. Check the computer before trying again",
+    )?
+}
+
+fn has_compose_add(registry: &Value) -> bool {
+    registry["functions"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["function_id"] == "compose::add")
+    })
+}
+
+fn voice_install_target(status: &Value) -> Option<&str> {
+    let file = status["file"]
+        .as_str()
+        .filter(|file| !file.trim().is_empty())?;
+    let containers = status["containers"].as_array()?;
+    // A stopped worker may not publish voice::doctor. Leave its config intact.
+    containers
+        .iter()
+        .all(|item| {
+            item["container"]
+                .as_str()
+                .is_some_and(|name| name != "voice")
+                && item["worker"] != "voice"
+        })
+        .then_some(file)
+}
+
+fn voice_install_request(file: &str, operation: &str) -> Value {
+    json!({
+        "file":file,
+        "operation_id":operation,
+        "workers":[{"worker":"voice","config_override":{"stt":{
+            "backend":"whisper_cpp",
+            "whisper_cpp":{"device":"cpu"}
+        }}}]
+    })
 }
 
 impl Drop for Voice {
@@ -655,6 +1009,138 @@ fn unpack_binary(bytes: &[u8], name: &str, binary: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    struct FakeCompose {
+        can_add: bool,
+        voice_exists: bool,
+        final_status: &'static str,
+        calls: std::sync::Mutex<Vec<String>>,
+        operation: std::sync::Mutex<Option<String>>,
+    }
+
+    impl FakeCompose {
+        fn new(can_add: bool, voice_exists: bool, final_status: &'static str) -> Self {
+            Self {
+                can_add,
+                voice_exists,
+                final_status,
+                calls: std::sync::Mutex::default(),
+                operation: std::sync::Mutex::default(),
+            }
+        }
+    }
+
+    impl VoiceRpc for FakeCompose {
+        async fn invoke(&self, id: &str, payload: Value, _timeout_ms: u64) -> Result<Value> {
+            self.calls.lock().unwrap().push(id.into());
+            Ok(match id {
+                "engine::functions::list" => {
+                    assert_eq!(payload["prefix"], "compose::add");
+                    if self.can_add {
+                        json!({"functions":[{"function_id":"compose::add"}]})
+                    } else {
+                        json!({"functions":[]})
+                    }
+                }
+                "compose::status" => {
+                    let containers = if self.voice_exists {
+                        json!([{"container":"voice","state":"stopped"}])
+                    } else {
+                        json!([{"container":"state","state":"ready"}])
+                    };
+                    json!({"file":"/workspace/worker-compose.yaml","containers":containers})
+                }
+                "compose::add" => {
+                    assert_eq!(payload["file"], "/workspace/worker-compose.yaml");
+                    assert_eq!(payload["workers"].as_array().unwrap().len(), 1);
+                    let spec = &payload["workers"][0];
+                    assert_eq!(spec["worker"], "voice");
+                    assert_eq!(
+                        spec["config_override"]["stt"],
+                        json!({
+                            "backend":"whisper_cpp","whisper_cpp":{"device":"cpu"}
+                        })
+                    );
+                    let operation = payload["operation_id"].as_str().unwrap();
+                    uuid::Uuid::parse_str(operation)?;
+                    *self.operation.lock().unwrap() = Some(operation.into());
+                    json!({"operation_id":operation,"status":"accepted"})
+                }
+                "compose::operation" => {
+                    assert_eq!(
+                        payload["operation_id"].as_str(),
+                        self.operation.lock().unwrap().as_deref()
+                    );
+                    json!({"status":self.final_status})
+                }
+                _ => bail!("unexpected Compose function: {id}"),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn checking_voice_never_adds_a_worker() -> Result<()> {
+        let rpc = FakeCompose::new(true, false, "succeeded");
+        assert_eq!(
+            provision_cloud_voice(&rpc, CloudAction::Check).await?,
+            Provision::Missing
+        );
+        assert_eq!(
+            *rpc.calls.lock().unwrap(),
+            ["engine::functions::list", "compose::status"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installing_voice_waits_for_the_requested_operation() -> Result<()> {
+        let rpc = FakeCompose::new(true, false, "succeeded");
+        assert_eq!(
+            provision_cloud_voice(&rpc, CloudAction::Install).await?,
+            Provision::Installed
+        );
+        assert_eq!(
+            *rpc.calls.lock().unwrap(),
+            [
+                "engine::functions::list",
+                "compose::status",
+                "compose::add",
+                "compose::operation"
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn existing_voice_and_missing_permissions_stop_installation() -> Result<()> {
+        for rpc in [
+            FakeCompose::new(true, true, "succeeded"),
+            FakeCompose::new(false, false, "succeeded"),
+        ] {
+            assert_eq!(
+                provision_cloud_voice(&rpc, CloudAction::Install).await?,
+                Provision::Unavailable
+            );
+            assert!(
+                !rpc.calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|call| call == "compose::add")
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_accepted_but_failed_install_is_not_reported_as_installed() {
+        let rpc = FakeCompose::new(true, false, "failed");
+        assert!(
+            provision_cloud_voice(&rpc, CloudAction::Install)
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn engine_address_and_port_accept_direct_connections() {
         assert_eq!(
@@ -696,6 +1182,140 @@ mod tests {
         }
     }
 
+    fn model(id: &str, languages: &[&str], installed: bool) -> Model {
+        Model {
+            id: id.into(),
+            name: id.into(),
+            size_bytes: 100,
+            installed,
+            kind: "whisper_ggml".into(),
+            languages: languages.iter().map(|code| (*code).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn recommendations_use_engine_languages_and_favor_light_models() {
+        let catalog = Catalog {
+            models: vec![
+                model("whisper-tiny", &["multilingual"], true),
+                model("whisper-medium", &["multilingual"], false),
+                model("whisper-base", &["multilingual"], false),
+                model("english-only", &["en"], true),
+            ],
+            whisper_languages: vec!["en".into(), "pt".into()],
+        };
+        let ids = |language| {
+            catalog
+                .recommendations(language)
+                .into_iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("pt"), ["whisper-base", "whisper-tiny"]);
+        assert_eq!(
+            ids("en-US"),
+            ["whisper-base", "whisper-tiny", "english-only"]
+        );
+        assert!(ids("da").is_empty());
+    }
+
+    struct ModelEngine {
+        calls: std::sync::Mutex<Vec<String>>,
+        config: std::sync::Mutex<Value>,
+        downloaded: std::sync::atomic::AtomicBool,
+        deny_write: bool,
+    }
+
+    impl ModelEngine {
+        fn new(deny_write: bool) -> Self {
+            Self {
+                calls: std::sync::Mutex::default(),
+                config: std::sync::Mutex::new(json!({
+                    "stt":{"backend":"whisper_cpp", "whisper_cpp":{"model":"whisper-tiny", "device":"cpu"}},
+                    "models_dir":"${MODELS_DIR}"
+                })),
+                downloaded: std::sync::atomic::AtomicBool::new(false),
+                deny_write,
+            }
+        }
+    }
+
+    impl VoiceRpc for ModelEngine {
+        async fn invoke(&self, function: &str, payload: Value, _: u64) -> Result<Value> {
+            use std::sync::atomic::Ordering::Relaxed;
+
+            self.calls.lock().unwrap().push(function.to_owned());
+            let mut config = self.config.lock().unwrap();
+            let downloaded = self.downloaded.load(Relaxed);
+            let reply = match function {
+                "voice::doctor" => json!({"stt":{"backend":"whisper_cpp", "installed":true,
+                    "model":config["stt"]["whisper_cpp"]["model"]}}),
+                "voice::models::list" => json!({"whisper_languages":["pt", "en"], "models":[
+                    {"id":"whisper-base", "name":"Whisper Base", "size_bytes":148_000_000,
+                     "kind":"whisper_ggml", "languages":["multilingual"], "installed":downloaded},
+                    {"id":"whisper-tiny", "name":"Whisper Tiny", "size_bytes":78_000_000,
+                     "kind":"whisper_ggml", "languages":["multilingual"], "installed":true}
+                ]}),
+                "voice::configuration-id" => json!({"id":"project-voice"}),
+                "voice::models::download" => {
+                    assert_eq!(payload, json!({"id":"whisper-base"}));
+                    self.downloaded.store(true, Relaxed);
+                    json!({"id":"whisper-base","installed":true})
+                }
+                "configuration::get" => {
+                    assert_eq!(payload, json!({"id":"project-voice","raw":true}));
+                    json!({"value":*config})
+                }
+                "configuration::set" => {
+                    ensure!(!self.deny_write, "forbidden");
+                    assert!(downloaded);
+                    assert_eq!(payload["id"], "project-voice");
+                    assert_eq!(payload["value"]["models_dir"], "${MODELS_DIR}");
+                    assert_eq!(payload["value"]["stt"]["whisper_cpp"]["device"], "cpu");
+                    *config = payload["value"].clone();
+                    json!({})
+                }
+                _ => bail!("unexpected Voice call {function}"),
+            };
+            Ok(reply)
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_remote_model_preserves_unrelated_settings() -> Result<()> {
+        let rpc = ModelEngine::new(false);
+        let (progress, _) = watch::channel(ProgressUpdate::default());
+        let doctor = prepare_model(&rpc, "whisper-base", "pt", false, &progress).await?;
+        assert_eq!(doctor.stt.model, "whisper-base");
+        assert!(doctor.stt.installed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keeping_ready_model_requires_no_writes() -> Result<()> {
+        let rpc = ModelEngine::new(true);
+        let (progress, _) = watch::channel(ProgressUpdate::default());
+        prepare_model(&rpc, "whisper-tiny", "pt", false, &progress).await?;
+        assert_eq!(
+            *rpc.calls.lock().unwrap(),
+            ["voice::doctor", "voice::models::list"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_denied_switch_does_not_claim_the_model_is_active() -> Result<()> {
+        let rpc = ModelEngine::new(true);
+        let (progress, _) = watch::channel(ProgressUpdate::default());
+        assert!(
+            prepare_model(&rpc, "whisper-base", "pt", false, &progress)
+                .await
+                .is_err()
+        );
+        assert_eq!(speech_status(&rpc).await?.stt.model, "whisper-tiny");
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "downloads the release binaries and model; set SOLETRANDO_TEST_WAV to a 16 kHz mono PCM16 speech fixture"]
     async fn published_voice_installs_and_transcribes_through_iii() -> Result<()> {
@@ -726,15 +1346,24 @@ mod tests {
                 .iter()
                 .any(|model| model.id == "whisper-tiny")
         );
-        let language = voice.detect(Audio(bytes.clone())).await?;
-        assert!(!language.is_empty());
-        voice.prepare("whisper-tiny", sender).await?;
-        let (text, _) = voice.transcribe(Audio(bytes.clone()), "pt").await?;
-        assert!(!text.is_empty());
-
+        let before = voice.doctor().await?;
+        let detected = voice.detect(Audio(bytes.clone())).await?;
+        let catalog = voice.catalog().await?;
+        // Speech detection is probabilistic. The onboarding lets the user correct the result.
+        assert!(catalog.whisper_languages.contains(&detected));
+        assert_eq!(voice.doctor().await?.stt.model, before.stt.model);
+        assert!(
+            catalog
+                .models
+                .iter()
+                .any(|model| model.id == "whisper-tiny" && model.installed)
+        );
         let config: Value = serde_json::from_slice(&fs::read(paths.data.join("engine.yaml"))?)?;
         let port = read_port(&config)?;
         let remote = Voice::remote(endpoint("127.0.0.1", &port.to_string())?).await?;
+        remote.prepare("whisper-tiny", "pt", sender).await?;
+        let (text, _) = voice.transcribe(Audio(bytes.clone()), "pt").await?;
+        assert!(!text.is_empty());
         let (remote_text, remote_status) = remote.transcribe(Audio(bytes), "pt").await?;
         assert!(!remote_text.is_empty());
         assert_eq!(remote_status.stt.model, "whisper-tiny");

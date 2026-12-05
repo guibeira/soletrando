@@ -232,16 +232,29 @@ final class Ui {
 
     @SuppressLint("ViewConstructor") // Callers choose a design-system icon and its foreground color.
     static final class Glyph extends View {
-        enum Kind { ENGINE, HISTORY, SETTINGS, GLOBE, CHEVRON, CHECK, PHONE, ARROW, SHARE, WIFI, STOP, TRASH }
+        enum Kind { ENGINE, HISTORY, SETTINGS, GLOBE, CHEVRON, CHECK, PHONE, ARROW, SHARE, WIFI, STOP, TRASH,
+            CLOUD, LOCK, MONITOR }
         private final Kind kind;
         private final int color;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path cloudOutline;
 
         Glyph(Context context, Kind kind, int color) {
             super(context);
             this.kind = kind;
             this.color = color;
+            cloudOutline = kind == Kind.CLOUD ? cloudOutline() : null;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        private static Path cloudOutline() {
+            Path outline = new Path();
+            outline.moveTo(6, 19);
+            outline.cubicTo(0, 19, 0, 11, 6, 11);
+            outline.cubicTo(6, 4, 16, 3, 18, 10);
+            outline.cubicTo(24, 10, 24, 19, 18, 19);
+            outline.close();
+            return outline;
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -262,6 +275,19 @@ final class Ui {
                     canvas.drawLine(12, 7, 17, 7, paint);
                     canvas.drawLine(7, 17, 9, 17, paint);
                     canvas.drawLine(12, 17, 17, 17, paint);
+                }
+                case CLOUD -> canvas.drawPath(cloudOutline, paint);
+                case LOCK -> {
+                    canvas.drawRoundRect(5, 10, 19, 21, 2, 2, paint);
+                    canvas.drawArc(8, 3, 16, 11, 180, 180, false, paint);
+                    canvas.drawLine(8, 7, 8, 10, paint);
+                    canvas.drawLine(16, 7, 16, 10, paint);
+                    canvas.drawLine(12, 14, 12, 17, paint);
+                }
+                case MONITOR -> {
+                    canvas.drawRoundRect(3, 4, 21, 16, 2, 2, paint);
+                    canvas.drawLine(12, 16, 12, 20, paint);
+                    canvas.drawLine(8, 20, 16, 20, paint);
                 }
                 case HISTORY -> {
                     canvas.drawCircle(12, 12, 9, paint);

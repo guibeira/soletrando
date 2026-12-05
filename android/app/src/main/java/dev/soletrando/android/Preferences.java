@@ -17,13 +17,31 @@ final class Preferences {
     private static final int HISTORY_LIMIT = 100;
     static final String FLOATING_MIC = "floating_mic";
     static final String MIC_APPEARANCE = "floating_mic_appearance";
+    static final String CLOUD_ENGINE = "cloud_engine";
     final SharedPreferences storage;
+    final CloudSessionStore cloudSessions;
 
     Preferences(Context context) {
         storage = context.getSharedPreferences("soletrando", Context.MODE_PRIVATE);
+        cloudSessions = new CloudSessionStore(context);
     }
 
     EngineClient.Endpoint endpoint() {
+        String savedCloud = storage.getString(CLOUD_ENGINE, "");
+        if (!savedCloud.isEmpty()) {
+            try {
+                JSONObject value = new JSONObject(savedCloud);
+                return EngineClient.Endpoint.cloud(new CloudClient.Computer(
+                        value.getString("team_id"), value.getString("id"), value.getString("name"),
+                        value.getString("engine_url"), "", false), cloudSessions.load());
+            } catch (JSONException | IllegalArgumentException invalid) {
+                return null;
+            }
+        }
+        return manualEndpoint();
+    }
+
+    EngineClient.Endpoint manualEndpoint() {
         String address = storage.getString("address", "");
         return address.isEmpty() ? null : EngineClient.Endpoint.parse(address,
                 Integer.toString(storage.getInt("port", 49134)));
@@ -32,8 +50,19 @@ final class Preferences {
     void saveEngine(EngineClient.Endpoint endpoint, EngineClient.Status status) {
         String selected = language();
         String language = status.languages().contains(selected) ? selected : "auto";
-        storage.edit().putString("address", endpoint.address()).putInt("port", endpoint.port())
-                .putString("model", status.model()).putString("language", language)
+        SharedPreferences.Editor editor = storage.edit();
+        if (endpoint.isCloud()) {
+            CloudClient.Computer computer = endpoint.computer();
+            try {
+                editor.putString(CLOUD_ENGINE, new JSONObject().put("team_id", computer.teamId())
+                        .put("id", computer.id()).put("name", computer.name()).put("engine_url", computer.engineUrl()).toString());
+            } catch (JSONException invalid) {
+                throw new IllegalArgumentException("Cannot save the cloud computer.", invalid);
+            }
+        } else {
+            editor.remove(CLOUD_ENGINE).putString("address", endpoint.address()).putInt("port", endpoint.port());
+        }
+        editor.putString("model", status.model()).putString("language", language)
                 .putString("model_name", status.name()).putBoolean("model_installed", status.installed())
                 .putLong("model_size", status.bytes())
                 .putString("languages", new JSONArray(status.languages()).toString()).apply();
@@ -45,6 +74,21 @@ final class Preferences {
     boolean modelInstalled() { return storage.getBoolean("model_installed", !model().isEmpty()); }
     long modelSize() { return storage.getLong("model_size", 0); }
     boolean needsVoiceSetup() { return storage.getBoolean("voice_setup_pending", false); }
+    boolean setupLanguageConfirmed() { return storage.getBoolean("setup_language_confirmed", false); }
+
+    void beginVoiceSetup() {
+        storage.edit().putBoolean("voice_setup_pending", true).remove("setup_language_confirmed").apply();
+    }
+
+    void confirmSetupLanguage(String language) {
+        storage.edit().putString("language", language).putBoolean("setup_language_confirmed", true).apply();
+    }
+
+    void restartVoiceTest() { storage.edit().remove("setup_language_confirmed").apply(); }
+
+    void finishVoiceSetup() {
+        storage.edit().remove("voice_setup_pending").remove("setup_language_confirmed").apply();
+    }
     boolean floatingMic() { return storage.getBoolean(FLOATING_MIC, true); }
     boolean historyEnabled() { return storage.getBoolean("history_enabled", false); }
 

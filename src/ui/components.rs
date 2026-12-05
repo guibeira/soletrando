@@ -180,7 +180,9 @@ impl RenderOnce for ChoiceCard {
                             .child(self.description),
                     ),
             )
-            .child(div().text_color(rgb(theme::SECONDARY)).child(self.detail))
+            .when(!self.detail.is_empty(), |card| {
+                card.child(div().text_color(rgb(theme::SECONDARY)).child(self.detail))
+            })
             .child(
                 div()
                     .absolute()
