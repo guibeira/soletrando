@@ -26,6 +26,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.inputmethod.EditorInfo;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -38,6 +39,7 @@ import java.util.concurrent.Future;
 import static dev.soletrando.android.Ui.dp;
 
 public final class DictationService extends AccessibilityService {
+    static final String HIDE_FLOATING_MIC = "dev.soletrando.android.hideFloatingMic";
     private enum State { READY, LISTENING, STOPPED, TRANSCRIBING, OFFLINE, ERROR }
     private static final int MIC_SCREEN_INSETS = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
 
@@ -64,7 +66,7 @@ public final class DictationService extends AccessibilityService {
 
     private Preferences preferences;
     private WindowManager windows;
-    private View overlay;
+    private FrameLayout overlay;
     private Preferences.MicAppearance shownMic;
     private Ui.Wave waveform;
     private TextView listeningLabel;
@@ -136,8 +138,11 @@ public final class DictationService extends AccessibilityService {
         super.onDestroy();
     }
 
-    private static boolean canDictate(EditorInfo editor) {
+    private boolean canDictate(EditorInfo editor) {
         if (editor == null || (editor.inputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) {
+            return false;
+        }
+        if (getPackageName().equals(editor.packageName) && HIDE_FLOATING_MIC.equals(editor.privateImeOptions)) {
             return false;
         }
         return switch (editor.inputType & InputType.TYPE_MASK_VARIATION) {
@@ -286,25 +291,32 @@ public final class DictationService extends AccessibilityService {
     }
 
     private void hideOverlay() {
-        if (overlay != null && overlay.isAttachedToWindow()) windows.removeViewImmediate(overlay);
+        FrameLayout window = overlay;
         overlay = null;
         shownMic = null;
         waveform = null;
         listeningLabel = null;
+        // WindowManager registers the view before the first attachment callback.
+        if (window != null) windows.removeViewImmediate(window);
     }
 
     private void render() {
-        hideOverlay();
-        if (!shouldShow()) return;
+        if (!shouldShow()) {
+            hideOverlay();
+            return;
+        }
+        waveform = null;
+        listeningLabel = null;
+        FrameLayout window = overlay == null ? new FrameLayout(this) : overlay;
+        View content;
         int width;
         Preferences.MicAppearance appearance = null;
         if (state == State.READY) {
             appearance = preferences.micAppearance();
-            shownMic = appearance;
             Ui.Mic mic = Ui.floatingMic(this);
             mic.setContentDescription("Start voice dictation");
             mic.setOnClickListener(view -> start());
-            overlay = mic;
+            content = mic;
             width = dp(this, appearance.size());
         } else {
             LinearLayout panel = Ui.row(this);
@@ -346,7 +358,7 @@ public final class DictationService extends AccessibilityService {
                 }
                 default -> { }
             }
-            overlay = panel;
+            content = panel;
             width = Math.min(dp(this, 344), windows.getCurrentWindowMetrics().getBounds().width() - dp(this, 48));
         }
         WindowManager.LayoutParams layout = new WindowManager.LayoutParams(width,
@@ -356,10 +368,19 @@ public final class DictationService extends AccessibilityService {
                 PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
         layout.x = dp(this, 24);
-        if (appearance != null) placeMic(overlay, layout, appearance);
+        if (appearance != null) placeMic(window, content, layout, appearance);
         layout.setTitle("Soletrando floating dictation");
+        window.removeAllViews();
+        window.addView(content, FrameLayout.LayoutParams.MATCH_PARENT, appearance != null
+                ? FrameLayout.LayoutParams.MATCH_PARENT : FrameLayout.LayoutParams.WRAP_CONTENT);
         try {
-            windows.addView(overlay, layout);
+            if (overlay == null) {
+                windows.addView(window, layout);
+                overlay = window;
+            } else {
+                windows.updateViewLayout(window, layout);
+            }
+            shownMic = appearance;
         } catch (WindowManager.BadTokenException disconnected) {
             // Android can revoke the overlay token before the service receives its unbind callback.
             discard();
@@ -385,7 +406,8 @@ public final class DictationService extends AccessibilityService {
     }
 
     @SuppressLint("RtlHardcoded") // Drag coordinates use the physical left of the display.
-    private void placeMic(View mic, WindowManager.LayoutParams layout, Preferences.MicAppearance appearance) {
+    private void placeMic(FrameLayout window, View mic, WindowManager.LayoutParams layout,
+            Preferences.MicAppearance appearance) {
         Rect travel = micTravel(layout.width);
         layout.gravity = Gravity.TOP | Gravity.LEFT;
         layout.setFitInsetsTypes(MIC_SCREEN_INSETS);
@@ -402,6 +424,7 @@ public final class DictationService extends AccessibilityService {
             private boolean dragging;
 
             @Override public boolean onTouch(View view, MotionEvent event) {
+                if (overlay != window || view.getParent() != window) return false;
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN -> {
                         touchX = event.getRawX();
@@ -419,7 +442,7 @@ public final class DictationService extends AccessibilityService {
                         view.setPressed(false);
                         layout.x = Math.max(travel.left, Math.min(travel.right, startX + Math.round(dx)));
                         layout.y = Math.max(travel.top, Math.min(travel.bottom, startY + Math.round(dy)));
-                        windows.updateViewLayout(view, layout);
+                        windows.updateViewLayout(window, layout);
                     }
                     case MotionEvent.ACTION_UP -> {
                         view.setPressed(false);
@@ -440,7 +463,7 @@ public final class DictationService extends AccessibilityService {
                         if (dragging && view.isAttachedToWindow()) {
                             layout.x = startX;
                             layout.y = startY;
-                            windows.updateViewLayout(view, layout);
+                            windows.updateViewLayout(window, layout);
                         }
                     }
                     default -> { }

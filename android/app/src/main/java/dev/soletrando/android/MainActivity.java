@@ -934,8 +934,11 @@ public final class MainActivity extends Activity {
         add(body, context, 24);
         add(body, line("History", 30, Ui.TEXT, 600, 1.3f, 48), 16);
         LinearLayout results = Ui.column(this);
-        add(body, field("Search transcripts", "Search transcripts", "",
-                InputType.TYPE_CLASS_TEXT, query -> historyResults(results, query)), 20);
+        EditText search = field("Search transcripts", "Search transcripts", "",
+                InputType.TYPE_CLASS_TEXT, query -> historyResults(results, query));
+        // History already presents the in-app recording button while the search field is focused.
+        search.setPrivateImeOptions(DictationService.HIDE_FLOATING_MIC);
+        add(body, search, 20);
         add(body, results, 27);
         historyResults(results, "");
         add(body, centered("History is saved on this device", 11, Ui.MUTED, 400, 24), 38);
