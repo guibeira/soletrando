@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -42,11 +43,12 @@ public final class DictationService extends AccessibilityService {
     static final String HIDE_FLOATING_MIC = "dev.soletrando.android.hideFloatingMic";
     private enum State { READY, LISTENING, STOPPED, TRANSCRIBING, OFFLINE, ERROR }
     private static final int MIC_SCREEN_INSETS = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+    private static final long DISABLE_MIC_HOLD_MS = 3_000;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsChanged = (storage, name) -> {
-        if ("address".equals(name) || "port".equals(name) || "floating_mic".equals(name)) {
+        if ("address".equals(name) || "port".equals(name) || Preferences.FLOATING_MIC.equals(name)) {
             discard();
             render();
         } else if (Preferences.MIC_APPEARANCE.equals(name)) {
@@ -415,62 +417,150 @@ public final class DictationService extends AccessibilityService {
         layout.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         layout.x = travel.left + Math.round(travel.width() * appearance.horizontal() / 100f);
         layout.y = travel.top + Math.round(travel.height() * appearance.vertical() / 100f);
-        int slop = ViewConfiguration.get(this).getScaledTouchSlop();
-        mic.setOnTouchListener(new View.OnTouchListener() {
-            private float touchX;
-            private float touchY;
-            private int startX;
-            private int startY;
-            private boolean dragging;
+        MicTouch touch = new MicTouch(window, mic, layout, travel, appearance);
+        mic.setOnTouchListener(touch);
+        mic.addOnAttachStateChangeListener(touch);
+    }
 
-            @Override public boolean onTouch(View view, MotionEvent event) {
-                if (overlay != window || view.getParent() != window) return false;
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN -> {
-                        touchX = event.getRawX();
-                        touchY = event.getRawY();
-                        startX = layout.x;
-                        startY = layout.y;
-                        dragging = false;
-                        view.setPressed(true);
+    private final class MicTouch implements View.OnTouchListener, View.OnAttachStateChangeListener {
+        private final FrameLayout window;
+        private final View mic;
+        private final WindowManager.LayoutParams layout;
+        private final Rect travel;
+        private final Preferences.MicAppearance appearance;
+        private final int slop = ViewConfiguration.get(DictationService.this).getScaledTouchSlop();
+        private final Runnable hold = this::finishHold;
+        private final int[] trashLocation = new int[2];
+        private float touchX;
+        private float touchY;
+        private int startX;
+        private int startY;
+        private boolean tracking;
+        private boolean dragging;
+        private View trash;
+
+        MicTouch(FrameLayout window, View mic, WindowManager.LayoutParams layout, Rect travel,
+                Preferences.MicAppearance appearance) {
+            this.window = window;
+            this.mic = mic;
+            this.layout = layout;
+            this.travel = travel;
+            this.appearance = appearance;
+        }
+
+        private boolean isCurrent() {
+            return overlay == window && mic.getParent() == window && mic.isAttachedToWindow();
+        }
+
+        private void finishHold() {
+            if (!tracking || dragging || !isCurrent() || !shouldShow()) return;
+            mic.setPressed(false);
+            View target = Ui.floatingMicTrash(DictationService.this);
+            int size = dp(DictationService.this, 60);
+            WindowManager.LayoutParams targetLayout = new WindowManager.LayoutParams(size, size,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT);
+            targetLayout.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            targetLayout.setFitInsetsTypes(MIC_SCREEN_INSETS);
+            targetLayout.setFitInsetsIgnoringVisibility(true);
+            targetLayout.y = dp(DictationService.this, 12);
+            targetLayout.setTitle("Soletrando floating mic trash");
+            try {
+                windows.addView(target, targetLayout);
+            } catch (WindowManager.BadTokenException disconnected) {
+                return;
+            }
+            trash = target;
+            mic.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+
+        private boolean overTrash(MotionEvent event) {
+            if (trash == null || !trash.isAttachedToWindow()) return false;
+            trash.getLocationOnScreen(trashLocation);
+            float radius = trash.getWidth() / 2f;
+            float dx = event.getRawX() - (trashLocation[0] + radius);
+            float dy = event.getRawY() - (trashLocation[1] + radius);
+            return dx * dx + dy * dy <= radius * radius;
+        }
+
+        private void cancelPress() {
+            ui.removeCallbacks(hold);
+            tracking = false;
+            mic.setPressed(false);
+            if (trash != null) {
+                View target = trash;
+                trash = null;
+                windows.removeViewImmediate(target);
+            }
+        }
+
+        private void savePosition() {
+            int x = travel.width() == 0 ? appearance.horizontal()
+                    : Math.round(100f * (layout.x - travel.left) / travel.width());
+            int y = travel.height() == 0 ? appearance.vertical()
+                    : Math.round(100f * (layout.y - travel.top) / travel.height());
+            shownMic = new Preferences.MicAppearance(x, y, appearance.size());
+            preferences.saveMicAppearance(shownMic);
+        }
+
+        @Override public boolean onTouch(View view, MotionEvent event) {
+            if (!isCurrent()) return false;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    touchX = event.getRawX();
+                    touchY = event.getRawY();
+                    startX = layout.x;
+                    startY = layout.y;
+                    tracking = true;
+                    dragging = false;
+                    mic.setPressed(true);
+                    ui.postDelayed(hold, DISABLE_MIC_HOLD_MS);
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (!tracking) return true;
+                    float dx = event.getRawX() - touchX;
+                    float dy = event.getRawY() - touchY;
+                    if (!dragging && Math.hypot(dx, dy) <= slop) return true;
+                    dragging = true;
+                    ui.removeCallbacks(hold);
+                    mic.setPressed(false);
+                    layout.x = Math.max(travel.left, Math.min(travel.right, startX + Math.round(dx)));
+                    layout.y = Math.max(travel.top, Math.min(travel.bottom, startY + Math.round(dy)));
+                    windows.updateViewLayout(window, layout);
+                    if (trash != null) trash.setActivated(overTrash(event));
+                }
+                case MotionEvent.ACTION_UP -> {
+                    boolean wasTracking = tracking;
+                    boolean drop = dragging && overTrash(event);
+                    boolean tap = trash == null && event.getEventTime() - event.getDownTime() < DISABLE_MIC_HOLD_MS;
+                    cancelPress();
+                    if (wasTracking) {
+                        if (drop) preferences.storage.edit().putBoolean(Preferences.FLOATING_MIC, false).apply();
+                        else if (dragging) savePosition();
+                        else if (tap) mic.performClick();
                     }
-                    case MotionEvent.ACTION_MOVE -> {
-                        float dx = event.getRawX() - touchX;
-                        float dy = event.getRawY() - touchY;
-                        if (!dragging && Math.hypot(dx, dy) <= slop) return true;
-                        dragging = true;
-                        view.setPressed(false);
-                        layout.x = Math.max(travel.left, Math.min(travel.right, startX + Math.round(dx)));
-                        layout.y = Math.max(travel.top, Math.min(travel.bottom, startY + Math.round(dy)));
+                    dragging = false;
+                }
+                case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    cancelPress();
+                    if (dragging) {
+                        dragging = false;
+                        layout.x = startX;
+                        layout.y = startY;
                         windows.updateViewLayout(window, layout);
                     }
-                    case MotionEvent.ACTION_UP -> {
-                        view.setPressed(false);
-                        if (dragging) {
-                            dragging = false;
-                            int x = travel.width() == 0 ? appearance.horizontal()
-                                    : Math.round(100f * (layout.x - travel.left) / travel.width());
-                            int y = travel.height() == 0 ? appearance.vertical()
-                                    : Math.round(100f * (layout.y - travel.top) / travel.height());
-                            shownMic = new Preferences.MicAppearance(x, y, appearance.size());
-                            preferences.saveMicAppearance(shownMic);
-                        } else {
-                            view.performClick();
-                        }
-                    }
-                    case MotionEvent.ACTION_CANCEL -> {
-                        view.setPressed(false);
-                        if (dragging && view.isAttachedToWindow()) {
-                            layout.x = startX;
-                            layout.y = startY;
-                            windows.updateViewLayout(window, layout);
-                        }
-                    }
-                    default -> { }
                 }
-                return true;
+                default -> { }
             }
-        });
+            return true;
+        }
+
+        @Override public void onViewAttachedToWindow(View view) { }
+
+        @Override public void onViewDetachedFromWindow(View view) {
+            cancelPress();
+        }
     }
 
     private void openSettings() {

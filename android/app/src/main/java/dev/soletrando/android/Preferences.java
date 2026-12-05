@@ -15,6 +15,7 @@ import java.util.List;
 
 final class Preferences {
     private static final int HISTORY_LIMIT = 100;
+    static final String FLOATING_MIC = "floating_mic";
     static final String MIC_APPEARANCE = "floating_mic_appearance";
     final SharedPreferences storage;
 
@@ -44,7 +45,7 @@ final class Preferences {
     boolean modelInstalled() { return storage.getBoolean("model_installed", !model().isEmpty()); }
     long modelSize() { return storage.getLong("model_size", 0); }
     boolean needsVoiceSetup() { return storage.getBoolean("voice_setup_pending", false); }
-    boolean floatingMic() { return storage.getBoolean("floating_mic", true); }
+    boolean floatingMic() { return storage.getBoolean(FLOATING_MIC, true); }
     boolean historyEnabled() { return storage.getBoolean("history_enabled", false); }
 
     record MicAppearance(int horizontal, int vertical, int size) {

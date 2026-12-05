@@ -10,6 +10,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
@@ -62,6 +63,7 @@ public final class MainActivity extends Activity {
     private Boolean engineOnline;
     private boolean micPreviouslyGranted;
     private boolean servicePreviouslyEnabled;
+    private boolean shownFloatingMic;
     private int checkGeneration;
     private String addressDraft;
     private String portDraft;
@@ -87,9 +89,7 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         preferences = new Preferences(this);
-        EngineClient.Endpoint endpoint = preferences.endpoint();
-        addressDraft = endpoint == null ? "" : endpoint.address();
-        portDraft = endpoint == null ? "49134" : Integer.toString(endpoint.port());
+        resetEngineDraft();
         page = nextSetupPage();
         if (saved != null) {
             Page previous = Page.valueOf(saved.getString("page", page.name()));
@@ -114,6 +114,8 @@ public final class MainActivity extends Activity {
             micPreviouslyGranted = microphone;
             servicePreviouslyEnabled = service;
             if (page == Page.MICROPHONE || page == Page.FLOATING_MIC) page = nextSetupPage();
+            render();
+        } else if (page == Page.SETTINGS && shownFloatingMic != preferences.floatingMic()) {
             render();
         }
     }
@@ -195,19 +197,29 @@ public final class MainActivity extends Activity {
         captureWave = null;
         captureClock = null;
         copiedNotice = null;
+        Page activeTab = selectedTab();
+        int safeAreas = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+        var metrics = getWindowManager().getCurrentWindowMetrics();
+        Insets reserved = metrics.getWindowInsets().getInsetsIgnoringVisibility(safeAreas);
+        int availableWidth = metrics.getBounds().width() - reserved.left - reserved.right;
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean wide = activeTab != null && landscape && availableWidth >= dp(this, 600);
+        int margin = Math.max(dp(this, 24), (availableWidth - dp(this, wide ? 750 : 452)) / 2);
         LinearLayout root = Ui.column(this);
         root.setBackgroundColor(Ui.CANVAS);
         root.setOnApplyWindowInsetsListener((view, supplied) -> {
-            Insets system = supplied.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets system = supplied.getInsets(safeAreas);
             Insets keyboard = supplied.getInsets(WindowInsets.Type.ime());
-            view.setPadding(system.left, Math.max(system.top, dp(this, 56)), system.right,
-                    Math.max(Math.max(system.bottom, dp(this, 34)), keyboard.bottom));
+            int top = activeTab == null ? Math.max(system.top, dp(this, 56))
+                    : landscape ? Math.max(system.top, dp(this, 24)) + dp(this, 8)
+                    : Math.max(system.top + dp(this, 12), dp(this, 40));
+            int bottom = Math.max(system.bottom, keyboard.bottom);
+            if (activeTab == null) bottom = Math.max(bottom, dp(this, 34));
+            view.setPadding(system.left, top, system.right, bottom);
             return supplied;
         });
 
-        int margin = dp(this, 24 + Math.max(0, getResources().getConfiguration().screenWidthDp - 500) / 2);
-        boolean hasTabs = selectedTab() != null;
-        root.addView(header(margin, hasTabs), -1, dp(this, 48));
+        root.addView(header(margin, activeTab, wide), -1, -2);
         FrameLayout stage = new FrameLayout(this);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -226,12 +238,12 @@ public final class MainActivity extends Activity {
             case MICROPHONE -> microphoneScreen(body);
             case VOICE -> voiceScreen(body);
             case FLOATING_MIC -> floatingScreen(body);
-            case DICTATE -> dictateScreen(body);
+            case DICTATE -> dictateScreen(body, wide);
             case PRACTICE -> practiceScreen(body);
             case RECORDING -> recordingScreen(body);
-            case REVIEW -> reviewScreen(body, stage);
+            case REVIEW -> reviewScreen(body, stage, margin);
             case HISTORY -> historyScreen(body);
-            case SETTINGS -> settingsScreen(body);
+            case SETTINGS -> settingsScreen(body, wide);
             case MODEL -> modelScreen(body);
             case RESTORE -> restoreScreen(body);
         }
@@ -246,7 +258,6 @@ public final class MainActivity extends Activity {
             layout.bottomMargin = dp(this, 16);
             stage.addView(mic, layout);
         }
-        if (hasTabs) root.addView(navigation(), -1, dp(this, 72));
         setContentView(root);
         body.requestFocus();
     }
@@ -260,51 +271,57 @@ public final class MainActivity extends Activity {
         };
     }
 
-    private LinearLayout header(int margin, boolean settings) {
-        LinearLayout header = Ui.row(this);
+    private LinearLayout header(int margin, Page activeTab, boolean wide) {
+        LinearLayout header = Ui.column(this);
         header.setPadding(margin, 0, margin, 0);
+        LinearLayout brandRow = Ui.row(this);
         ImageView mark = new ImageView(this);
         mark.setImageResource(R.drawable.ic_soletrando);
         mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        header.addView(mark, dp(this, 30), dp(this, 30));
-        TextView brand = Ui.designText(this, "Soletrando", 14, Ui.TEXT, 500, 1.45f);
+        brandRow.addView(mark, dp(this, 32), dp(this, 32));
+        TextView brand = Ui.text(this, "Soletrando", 15, Ui.TEXT, 600);
+        brand.setSingleLine();
         brand.setPadding(dp(this, 10), 0, 0, 0);
-        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        if (settings) {
-            header.addView(Ui.iconButton(this, SETTINGS, "Open settings", () -> show(Page.SETTINGS)),
-                    dp(this, 48), dp(this, 48));
+        brandRow.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(brandRow, -1, dp(this, 48));
+        if (activeTab != null) {
+            LinearLayout tabs = navigation(activeTab);
+            if (wide) {
+                brandRow.addView(tabs, dp(this, 364), dp(this, 48));
+            } else {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(this, 48));
+                params.topMargin = dp(this, 5);
+                header.addView(tabs, params);
+            }
         }
         return header;
     }
 
-    private LinearLayout navigation() {
+    private LinearLayout navigation(Page activeTab) {
         LinearLayout nav = Ui.row(this);
-        nav.setBackground(Ui.rounded(this, Ui.SURFACE, 0, Ui.BORDER));
-        navigationItem(nav, Page.DICTATE, "Dictate", null);
-        navigationItem(nav, Page.HISTORY, "History", HISTORY);
-        navigationItem(nav, Page.SETTINGS, "Settings", SETTINGS);
+        navigationItem(nav, activeTab, Page.DICTATE, "Dictate", null);
+        navigationItem(nav, activeTab, Page.HISTORY, "History", HISTORY);
+        navigationItem(nav, activeTab, Page.SETTINGS, "Settings", SETTINGS);
         return nav;
     }
 
-    private void navigationItem(LinearLayout nav, Page target, String label, Ui.Glyph.Kind icon) {
-        boolean selected = selectedTab() == target;
-        int color = selected ? Ui.TEXT : Ui.SUBTLE;
-        LinearLayout tab = Ui.column(this);
-        tab.setGravity(Gravity.CENTER);
-        tab.setContentDescription(label);
-        tab.setSelected(selected);
-        tab.setFocusable(true);
-        Ui.buttonBackground(tab, android.graphics.Color.TRANSPARENT, 0, 0);
-        tab.setOnClickListener(view -> show(target));
-        View glyph = icon == null ? new Ui.Mic(this, color) : new Ui.Glyph(this, icon, color);
-        int diameter = dp(this, 20);
-        tab.addView(glyph, diameter, diameter);
-        TextView name = Ui.text(this, label, 12, color, 400);
-        name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout.LayoutParams text = new LinearLayout.LayoutParams(-2, -2);
-        text.topMargin = dp(this, 3);
-        tab.addView(name, text);
-        nav.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
+    private void navigationItem(LinearLayout nav, Page activeTab, Page target, String label, Ui.Glyph.Kind icon) {
+        View tab = Ui.navigationTab(this, label, icon, activeTab == target, () -> {
+            if (page != target) show(target);
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+        if (nav.getChildCount() != 0) params.setMarginStart(dp(this, 8));
+        nav.addView(tab, params);
+    }
+
+    private LinearLayout columns(View left, View right) {
+        LinearLayout row = Ui.row(this);
+        row.setGravity(Gravity.TOP);
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams other = new LinearLayout.LayoutParams(0, -2, 1);
+        other.setMarginStart(dp(this, 22));
+        row.addView(right, other);
+        return row;
     }
 
     private TextView line(String label, int size, int color, int weight, float leading, int height) {
@@ -439,38 +456,52 @@ public final class MainActivity extends Activity {
         return endpoint == null ? "connected computer" : endpoint.address().replaceFirst("^wss?://", "");
     }
 
+    private void resetEngineDraft() {
+        EngineClient.Endpoint endpoint = preferences.endpoint();
+        addressDraft = endpoint == null ? "" : endpoint.address();
+        portDraft = endpoint == null ? "49134" : Integer.toString(endpoint.port());
+    }
+
     private LinearLayout engineCard(int height) {
+        return engineCard(height, null);
+    }
+
+    private LinearLayout engineCard(int height, Runnable onClick) {
         boolean offline = Boolean.FALSE.equals(engineOnline);
         String title = offline ? engineName() + " is offline" : engineName();
         String subtitle = offline ? "Could not reach the speech engine" : "Transcription on your computer";
         return settingRow(offline ? WIFI : ENGINE, title, subtitle, height,
-                offline ? Ui.AMBER : Ui.MUTED, false, Boolean.TRUE.equals(engineOnline), null);
+                offline ? Ui.AMBER : Ui.MUTED, onClick != null, Boolean.TRUE.equals(engineOnline), onClick);
     }
 
-    private void dictateScreen(LinearLayout body) {
-        add(body, engineCard(70), 14);
-        add(body, line("What will you\nwrite today?", 30, Ui.TEXT, 600, 1.3f, 94), 36);
-        add(body, line(languageName(preferences.language()) + " · " + preferences.modelName(),
+    private void dictateScreen(LinearLayout body, boolean wide) {
+        LinearLayout summary = wide ? Ui.column(this) : body;
+        LinearLayout activity = wide ? Ui.column(this) : body;
+        add(summary, engineCard(70), wide ? 0 : 14);
+        add(summary, line("What will you\nwrite today?", 30, Ui.TEXT, 600, 1.3f, 94), wide ? 12 : 36);
+        add(summary, line(languageName(preferences.language()) + " · " + preferences.modelName(),
                 13, Ui.MUTED, 400, 1.45f, 28), 11);
-        add(body, centered("Ready when you are", 16, Ui.TEXT, 500, 28), 70);
         String tip = recordingError.isEmpty() ? "Use the floating mic to dictate." : recordingError;
-        add(body, centered(tip, 12, recordingError.isEmpty() ? Ui.MUTED : Ui.AMBER, 400, 26), 14);
-        List<Preferences.Entry> saved = preferences.history();
-        if (saved.isEmpty()) {
-            add(body, settingRow(HISTORY, null, "Your first dictation will appear here.", 76,
-                    Ui.SUBTLE, false, false, null), 57);
+        int tipColor = recordingError.isEmpty() ? Ui.MUTED : Ui.AMBER;
+        if (wide) {
+            add(activity, line("Ready when you are", 16, Ui.TEXT, 500, 1.45f, 28), 0);
+            add(activity, line(tip, 12, tipColor, 400, 1.45f, 26), 4);
         } else {
-            Preferences.Entry latest = saved.get(0);
-            add(body, settingRow(HISTORY, null, latest.text(), 76, Ui.SUBTLE, false, false,
-                    () -> openReview(latest)), 57);
+            add(activity, centered("Ready when you are", 16, Ui.TEXT, 500, 28), 70);
+            add(activity, centered(tip, 12, tipColor, 400, 26), 14);
         }
+        List<Preferences.Entry> saved = preferences.history();
+        Preferences.Entry latest = saved.isEmpty() ? null : saved.get(0);
+        add(activity, settingRow(HISTORY, null, latest == null ? "Your first dictation will appear here." : latest.text(),
+                76, Ui.SUBTLE, false, false, latest == null ? null : () -> openReview(latest)), wide ? 24 : 57);
         TextView keyboard = Ui.textAction(this, "Set up voice typing", () -> show(
                 Preferences.serviceEnabled(this) && microphoneGranted() ? Page.PRACTICE : nextSetupPage()));
         keyboard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         keyboard.setPadding(0, 0, 0, 0);
         keyboard.setTextColor(Ui.MUTED);
         keyboard.setTextSize(13);
-        add(body, keyboard, 0);
+        add(activity, keyboard, 0);
+        if (wide) add(body, columns(summary, activity), 24);
         space(body, 72);
     }
 
@@ -504,12 +535,14 @@ public final class MainActivity extends Activity {
         detail.setMaxLines(2);
         add(copy, detail, heading == null ? 0 : 4);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        if (chevron) row.addView(new Ui.Glyph(this, CHEVRON, Ui.SUBTLE), dp(this, 16), dp(this, 16));
         if (statusDot) {
             View dot = new View(this);
             dot.setBackground(Ui.rounded(this, Ui.GREEN, 3, 0));
-            row.addView(dot, dp(this, 6), dp(this, 6));
+            LinearLayout.LayoutParams dotLayout = new LinearLayout.LayoutParams(dp(this, 6), dp(this, 6));
+            if (chevron) dotLayout.setMarginEnd(dp(this, 8));
+            row.addView(dot, dotLayout);
         }
+        if (chevron) row.addView(new Ui.Glyph(this, CHEVRON, Ui.SUBTLE), dp(this, 16), dp(this, 16));
         if (run != null) {
             row.setFocusable(true);
             row.setOnClickListener(view -> run.run());
@@ -517,21 +550,35 @@ public final class MainActivity extends Activity {
         return row;
     }
 
-    private void settingsScreen(LinearLayout body) {
-        add(body, line("Settings", 30, Ui.TEXT, 600, 1.3f, 48), 27);
-        add(body, engineCard(72), 5);
+    private void settingsScreen(LinearLayout body, boolean wide) {
+        shownFloatingMic = preferences.floatingMic();
+        boolean compact = wide && getResources().getConfiguration().screenHeightDp < 400;
+        add(body, line("Settings", 30, Ui.TEXT, 600, 1.3f, compact ? 40 : 48),
+                compact ? 12 : wide ? 18 : 20);
         if (!connectionError.isEmpty()) add(body, line(connectionError, 12, Ui.AMBER, 500, 1.45f, 22), 8);
-        add(body, settingRow(GLOBE, "Speech language", languageName(preferences.language()), 72,
-                Ui.MUTED, true, false, this::chooseLanguage), 16);
-        add(body, settingRow(null, "Microphone", microphoneGranted() ? "This device microphone" : "Allow microphone access",
-                72, Ui.MUTED, true, false, microphoneGranted() ? this::openAppPermissions : this::askMicrophone), 16);
-        add(body, settingRow(ENGINE, "Engine model", preferences.modelName() + " · " + engineName(), 72,
-                Ui.MUTED, true, false, () -> show(Page.MODEL)), 16);
-        add(body, settingSwitch("Save history on this device", "Review and copy your text later.",
-                "history_enabled", preferences.historyEnabled(), null), 16);
-        add(body, settingSwitch("Floating mic", "Show next to editable text.", "floating_mic", preferences.floatingMic(),
-                this::chooseMicAppearance), 16);
-        add(body, Ui.textAction(this, "Change engine", () -> show(Page.CONNECT)), 8);
+        List<View> cards = List.of(
+                engineCard(72, () -> {
+                    resetEngineDraft();
+                    show(Page.CONNECT);
+                }),
+                settingRow(GLOBE, "Speech language", languageName(preferences.language()), 72,
+                        Ui.MUTED, true, false, this::chooseLanguage),
+                settingRow(null, "Microphone", microphoneGranted() ? "This device microphone" : "Allow microphone access",
+                        72, Ui.MUTED, true, false, microphoneGranted() ? this::openAppPermissions : this::askMicrophone),
+                settingRow(ENGINE, "Engine model", preferences.modelName() + " · " + engineName(), 72,
+                        Ui.MUTED, true, false, () -> show(Page.MODEL)),
+                settingSwitch("Save history on this device", "Review and copy your text later.",
+                        "history_enabled", preferences.historyEnabled(), null),
+                settingSwitch("Floating mic", "Show next to editable text.", Preferences.FLOATING_MIC, shownFloatingMic,
+                        this::chooseMicAppearance));
+        if (wide) {
+            for (int i = 0; i < cards.size(); i += 2) {
+                int gap = i == 0 ? (compact ? 2 : 5) : (compact ? 9 : 12);
+                add(body, columns(cards.get(i), cards.get(i + 1)), gap);
+            }
+        } else {
+            for (int i = 0; i < cards.size(); i++) add(body, cards.get(i), i == 0 ? 5 : 16);
+        }
         space(body, 18);
     }
 
@@ -554,7 +601,10 @@ public final class MainActivity extends Activity {
         toggle.setContentDescription(heading);
         toggle.setChecked(checked);
         toggle.setTranslationY(dp(this, -6));
-        toggle.setOnCheckedChangeListener((button, enabled) -> preferences.storage.edit().putBoolean(key, enabled).apply());
+        toggle.setOnCheckedChangeListener((button, enabled) -> {
+            if (Preferences.FLOATING_MIC.equals(key)) shownFloatingMic = enabled;
+            preferences.storage.edit().putBoolean(key, enabled).apply();
+        });
         row.addView(toggle, dp(this, 48), dp(this, 48));
         return row;
     }
@@ -992,7 +1042,7 @@ public final class MainActivity extends Activity {
         show(Page.REVIEW);
     }
 
-    private void reviewScreen(LinearLayout body, FrameLayout stage) {
+    private void reviewScreen(LinearLayout body, FrameLayout stage, int margin) {
         if (transcript == null) return;
         add(body, engineCard(70), 14);
         add(body, line("Review your text", 28, Ui.TEXT, 600, 1.3f, 46), 36);
@@ -1028,8 +1078,7 @@ public final class MainActivity extends Activity {
         copiedNotice.setBackground(Ui.rounded(this, Ui.RAISED, 10, Ui.BORDER));
         copiedNotice.setVisibility(View.GONE);
         FrameLayout.LayoutParams feedback = new FrameLayout.LayoutParams(-1, dp(this, 40), Gravity.BOTTOM);
-        int margin = dp(this, 48 + Math.max(0, getResources().getConfiguration().screenWidthDp - 500) / 2);
-        feedback.setMargins(margin, 0, margin, dp(this, 12));
+        feedback.setMargins(margin + dp(this, 24), 0, margin + dp(this, 24), dp(this, 12));
         stage.addView(copiedNotice, feedback);
     }
 
@@ -1090,11 +1139,6 @@ public final class MainActivity extends Activity {
             window.setBackgroundDrawableResource(android.R.color.transparent);
             window.setGravity(Gravity.BOTTOM);
             window.setLayout(-1, -2);
-            var attrs = window.getAttributes();
-            var system = getWindow().getDecorView().getRootWindowInsets();
-            int navigation = system == null ? 0 : system.getInsets(WindowInsets.Type.navigationBars()).bottom;
-            attrs.y = dp(this, 72) + Math.max(0, dp(this, 34) - navigation);
-            window.setAttributes(attrs);
         }
     }
 

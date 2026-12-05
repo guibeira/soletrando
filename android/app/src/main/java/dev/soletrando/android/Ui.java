@@ -8,7 +8,10 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.util.TypedValue;
@@ -146,6 +149,55 @@ final class Ui {
         return button;
     }
 
+    static FrameLayout floatingMicTrash(Context context) {
+        FrameLayout target = new FrameLayout(context);
+        target.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_activated}, rounded(context, FIELD, 32, RED));
+        background.addState(new int[]{}, rounded(context, RAISED, 32, BORDER));
+        target.setBackground(background);
+        int size = dp(context, 24);
+        target.addView(new Glyph(context, Glyph.Kind.TRASH, TEXT), new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        return target;
+    }
+
+    static FrameLayout navigationTab(Context context, String label, Glyph.Kind icon, boolean selected, Runnable run) {
+        FrameLayout tab = new FrameLayout(context);
+        tab.setContentDescription(label);
+        tab.setSelected(selected);
+        tab.setFocusable(true);
+        tab.setOnClickListener(view -> run.run());
+        tab.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host,
+                    android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName("android.widget.Button");
+            }
+        });
+        int inset = dp(context, 5);
+        GradientDrawable pill = rounded(context, selected ? SELECTED : android.graphics.Color.TRANSPARENT, 19, 0);
+        InsetDrawable background = new InsetDrawable(pill, 0, inset, 0, inset);
+        InsetDrawable mask = new InsetDrawable(rounded(context, TEXT, 19, 0), 0, inset, 0, inset);
+        tab.setBackground(new RippleDrawable(ColorStateList.valueOf(0x208bb89d), background, mask));
+
+        LinearLayout content = row(context);
+        content.setGravity(Gravity.CENTER);
+        content.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        content.setPadding(dp(context, 4), 0, dp(context, 4), 0);
+        int color = selected ? TEXT : MUTED;
+        int size = dp(context, 18);
+        View glyph = icon == null ? new Mic(context, color) : new Glyph(context, icon, color);
+        content.addView(glyph, size, size);
+        TextView title = text(context, label, 13, color, selected ? 600 : 500);
+        title.setSingleLine();
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams name = new LinearLayout.LayoutParams(-2, -2);
+        name.setMarginStart(dp(context, 7));
+        content.addView(title, name);
+        tab.addView(content, -1, -1);
+        return tab;
+    }
+
     static final class Toggle extends CompoundButton {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -180,7 +232,7 @@ final class Ui {
 
     @SuppressLint("ViewConstructor") // Callers choose a design-system icon and its foreground color.
     static final class Glyph extends View {
-        enum Kind { ENGINE, HISTORY, SETTINGS, GLOBE, CHEVRON, CHECK, PHONE, ARROW, SHARE, WIFI, STOP }
+        enum Kind { ENGINE, HISTORY, SETTINGS, GLOBE, CHEVRON, CHECK, PHONE, ARROW, SHARE, WIFI, STOP, TRASH }
         private final Kind kind;
         private final int color;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -239,6 +291,13 @@ final class Ui {
                 case PHONE -> {
                     canvas.drawRoundRect(6, 2, 18, 22, 2, 2, paint);
                     canvas.drawLine(10, 18, 14, 18, paint);
+                }
+                case TRASH -> {
+                    canvas.drawLine(4, 6, 20, 6, paint);
+                    canvas.drawRect(9, 3, 15, 6, paint);
+                    canvas.drawRoundRect(6, 6, 18, 21, 2, 2, paint);
+                    canvas.drawLine(10, 10, 10, 17, paint);
+                    canvas.drawLine(14, 10, 14, 17, paint);
                 }
                 case ARROW -> {
                     canvas.drawLine(4, 12, 20, 12, paint);
