@@ -40,6 +40,8 @@ unsafe extern "C" {
     pub(super) fn soletrando_tray_start(
         callback: extern "C" fn(*mut c_void, bool),
         context: *mut c_void,
+        icon: *const u8,
+        icon_length: usize,
     ) -> *mut c_void;
     pub(super) fn soletrando_tray_status(handle: *mut c_void, status: u8);
     pub(super) fn soletrando_tray_stop(handle: *mut c_void);

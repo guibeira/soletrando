@@ -1,4 +1,5 @@
 mod audio;
+mod brand;
 mod component_preview;
 mod engine;
 #[cfg(target_os = "macos")]
@@ -44,16 +45,7 @@ impl Render for Desktop {
                     .items_center()
                     .gap(px(8.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .rounded(px(7.))
-                            .bg(rgb(ui::theme::TEXT))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(ui::icon(ui::Icon::Microphone, 13., ui::theme::ON_PRIMARY)),
-                    )
+                    .child(brand::mark(24.))
                     .child(self.title),
             );
         #[cfg(target_os = "linux")]
@@ -187,7 +179,7 @@ fn main() {
         }
     };
     let handle = runtime.handle().clone();
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(brand::Assets);
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
         if let Some(window) = cx

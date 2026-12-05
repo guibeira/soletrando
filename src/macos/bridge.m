@@ -552,13 +552,20 @@ void soletrando_tray_status(void *handle, uint8_t status) {
         : status == 2 ? @"Soletrando — Engine offline" : @"Soletrando";
 }
 
-void *soletrando_tray_start(TrayCallback callback, void *context) {
+void *soletrando_tray_start(TrayCallback callback, void *context, const uint8_t *icon, size_t icon_length) {
+    NSData *data = [NSData dataWithBytes:icon length:icon_length];
+    NSImage *image = [[NSImage alloc] initWithData:data];
+    if (!image) {
+        return NULL;
+    }
+    image.size = NSMakeSize(18, 18);
+    image.template = YES;
+    image.accessibilityDescription = @"Soletrando";
+
     SoletrandoTray *tray = [[SoletrandoTray alloc] init];
     tray.callback = callback;
     tray.context = context;
     tray.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    NSImage *image = [NSImage imageWithSystemSymbolName:@"mic" accessibilityDescription:@"Soletrando"];
-    image.template = YES;
     tray.item.button.image = image;
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Soletrando"];
     [menu addItemWithTitle:@"Open Soletrando" action:@selector(open:) keyEquivalent:@""].target = tray;

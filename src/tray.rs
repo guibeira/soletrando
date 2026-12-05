@@ -69,7 +69,7 @@ impl Tray for SoletrandoTray {
             Status::Listening => theme::SUCCESS,
             Status::EngineOffline => theme::WARNING,
         };
-        let svg = include_str!("ui/tray-microphone.svg")
+        let svg = include_str!("../assets/soletrando-symbolic.svg")
             .replace("currentColor", &format!("#{color:06x}"));
         let Ok(tree) = usvg::Tree::from_str(&svg, &usvg::Options::default()) else {
             return Vec::new();
@@ -286,4 +286,34 @@ fn activate_wayland(window: &Window, token: String) -> Result<()> {
     activation.destroy();
     connection.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brand_symbol_keeps_its_shape_and_changes_color_with_status() {
+        let (commands, _) = mpsc::channel(1);
+        let mut tray = SoletrandoTray {
+            commands,
+            available: Arc::default(),
+            status: Status::Ready,
+        };
+        for (status, color) in [
+            (Status::Ready, theme::TEXT),
+            (Status::Listening, theme::SUCCESS),
+            (Status::EngineOffline, theme::WARNING),
+        ] {
+            tray.status = status;
+            let icons = tray.icon_pixmap();
+            assert_eq!(icons.len(), 2);
+            let icon = &icons[1];
+            assert_eq!((icon.width, icon.height), (36, 36));
+            let [_, red, green, blue] = color.to_be_bytes();
+            let pixel = |x: usize, y: usize| &icon.data[(y * 36 + x) * 4..][..4];
+            assert_eq!(pixel(10, 15), [255, red, green, blue]);
+            assert_eq!(pixel(18, 15)[0], 0);
+        }
+    }
 }

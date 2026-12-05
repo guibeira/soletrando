@@ -8,6 +8,8 @@
     <string>Soletrando</string>
     <key>CFBundleExecutable</key>
     <string>soletrando</string>
+    <key>CFBundleIconFile</key>
+    <string>Soletrando.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.soletrando.desktop</string>
     <key>CFBundleName</key>

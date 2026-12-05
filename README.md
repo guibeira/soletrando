@@ -45,7 +45,7 @@ After **Finish setup**, Soletrando opens Desktop Settings. Later launches open t
 
 The local engine listens on `127.0.0.1`. It runs while the app is open. **Start when I sign in** opens the app and restores the saved connection on the next desktop login. The app stores preferences and optional dictation history in `$XDG_CONFIG_HOME/soletrando` and the runtime, models, and logs in `$XDG_DATA_HOME/soletrando`, with the standard XDG fallback directories.
 
-On a Linux desktop with a system tray, **Close** minimizes the window and keeps the session running. Use **Open Soletrando** in the microphone icon menu to return to the window. Use **Quit Soletrando** to stop the app and any engine and Voice processes it started. Closing the window exits the app when the desktop has no system tray.
+On a Linux desktop with a system tray, **Close** minimizes the window and keeps the session running. Use **Open Soletrando** in the Soletrando tray menu to return to the window. Use **Quit Soletrando** to stop the app and any engine and Voice processes it started. Closing the window exits the app when the desktop has no system tray.
 
 ## Connect to a remote engine
 

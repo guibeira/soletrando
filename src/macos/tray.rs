@@ -36,10 +36,18 @@ extern "C" fn receive_command(context: *mut c_void, quit: bool) {
 }
 
 pub(crate) fn register(_runtime: &Handle, window: AnyWindowHandle, cx: &mut App) {
+    let icon = include_bytes!("../../assets/soletrando-symbolic.png");
     let (sender, mut commands) = mpsc::unbounded_channel();
     let mut context = Box::new(sender);
-    // SAFETY: AppKit calls this callback only while the tray and its context are alive.
-    let handle = unsafe { soletrando_tray_start(receive_command, (&raw mut *context).cast()) };
+    // SAFETY: AppKit copies the static icon bytes and only calls back while Tray owns context.
+    let handle = unsafe {
+        soletrando_tray_start(
+            receive_command,
+            (&raw mut *context).cast(),
+            icon.as_ptr(),
+            icon.len(),
+        )
+    };
     let Some(handle) = NonNull::new(handle) else {
         return;
     };

@@ -26,6 +26,7 @@ import android.util.TypedValue;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -262,11 +263,9 @@ public final class MainActivity extends Activity {
     private LinearLayout header(int margin, boolean settings) {
         LinearLayout header = Ui.row(this);
         header.setPadding(margin, 0, margin, 0);
-        FrameLayout mark = new FrameLayout(this);
-        mark.setBackground(Ui.rounded(this, Ui.TEXT, 9, 0));
-        Ui.Mic icon = new Ui.Mic(this, Ui.INK);
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        mark.addView(icon, new FrameLayout.LayoutParams(dp(this, 15), dp(this, 15), Gravity.CENTER));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_soletrando);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         header.addView(mark, dp(this, 30), dp(this, 30));
         TextView brand = Ui.designText(this, "Soletrando", 14, Ui.TEXT, 500, 1.45f);
         brand.setPadding(dp(this, 10), 0, 0, 0);

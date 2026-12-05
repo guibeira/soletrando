@@ -167,12 +167,22 @@ impl Paths {
         if ashpd::is_sandboxed() {
             return Ok(());
         }
+        let icon_path = self
+            .data
+            .with_file_name("icons")
+            .join("hicolor/scalable/apps")
+            .join(format!("{}.svg", crate::APP_ID));
+        if !fs::read(&icon_path).is_ok_and(|icon| icon == crate::brand::MARK) {
+            atomic_write(&icon_path, crate::brand::MARK).context("Cannot install the app icon")?;
+        }
+        update_desktop_icon(&self.config.join("autostart/soletrando.desktop"))?;
+
         let filename = format!("{}.desktop", crate::APP_ID);
         let path = self.data.with_file_name("applications").join(&filename);
         let system_dirs = std::env::var_os("XDG_DATA_DIRS")
             .filter(|dirs| !dirs.is_empty())
             .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-        if path.is_file()
+        if update_desktop_icon(&path)?
             || std::env::split_paths(&system_dirs)
                 .any(|dir| dir.is_absolute() && dir.join("applications").join(&filename).is_file())
         {
@@ -180,6 +190,26 @@ impl Paths {
         }
         atomic_write(&path, desktop_entry()?.as_bytes())
     }
+}
+
+#[cfg(target_os = "linux")]
+const DESKTOP_ENTRY_PREFIX: &str = "[Desktop Entry]\nType=Application\nName=Soletrando\nExec=";
+
+#[cfg(target_os = "linux")]
+fn update_desktop_icon(path: &Path) -> Result<bool> {
+    let entry = match fs::read_to_string(path) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("Cannot read the desktop entry"),
+    };
+    if entry.starts_with(DESKTOP_ENTRY_PREFIX)
+        && let Some((before, after)) = entry.split_once("\nIcon=audio-input-microphone\n")
+        && !before.contains("\n[")
+    {
+        let entry = format!("{before}\nIcon={}\n{after}", crate::APP_ID);
+        atomic_write(path, entry.as_bytes()).context("Cannot update the desktop entry icon")?;
+    }
+    Ok(true)
 }
 
 #[cfg(target_os = "linux")]
@@ -198,7 +228,8 @@ fn desktop_entry() -> Result<String> {
         .replace('`', "\\\\`")
         .replace('%', "%%");
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Soletrando\nExec=\"{escaped}\"\nIcon=audio-input-microphone\nTerminal=false\n"
+        "{DESKTOP_ENTRY_PREFIX}\"{escaped}\"\nIcon={}\nTerminal=false\n",
+        crate::APP_ID
     ))
 }
 
@@ -217,6 +248,26 @@ pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn updates_legacy_desktop_icon_without_changing_other_fields() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("soletrando.desktop");
+        let legacy_entry = format!(
+            "{DESKTOP_ENTRY_PREFIX}\"/custom path/soletrando\"\nIcon=audio-input-microphone\nTerminal=false\nComment=Keep this comment\n"
+        );
+        assert!(!update_desktop_icon(&path)?);
+        fs::write(&path, &legacy_entry)?;
+        assert!(update_desktop_icon(&path)?);
+        let branded = legacy_entry.replace("audio-input-microphone", crate::APP_ID);
+        assert_eq!(fs::read_to_string(&path)?, branded);
+        let custom = branded.replace(crate::APP_ID, "custom-icon");
+        fs::write(&path, &custom)?;
+        assert!(update_desktop_icon(&path)?);
+        assert_eq!(fs::read_to_string(&path)?, custom);
+        Ok(())
+    }
 
     #[test]
     fn completed_setup_from_an_older_version_still_loads() -> Result<()> {
