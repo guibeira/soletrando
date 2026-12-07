@@ -1,6 +1,3 @@
-#[cfg(target_os = "windows")]
-mod windows;
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

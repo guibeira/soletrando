@@ -1,14 +1,22 @@
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::net::Ipv6Addr;
+#[cfg(unix)]
+use std::net::{Ipv4Addr, TcpListener};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(unix)]
 use flate2::read::GzDecoder;
 use iii_sdk::iii::WorkerMetadata;
 use iii_sdk::runtime::IIIConnectionState;
@@ -16,7 +24,9 @@ use iii_sdk::{CallRequest, IIIClient, InitOptions, WorkerIdentityMode, register_
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -24,16 +34,18 @@ use url::Url;
 
 use crate::audio::Audio;
 use crate::cloud::{Session, engine_url};
-use crate::settings::{EnginePreference, Paths, atomic_write};
+#[cfg(unix)]
+use crate::settings::atomic_write;
+use crate::settings::{EnginePreference, Paths};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const III: Package = Package {
     name: "iii",
     directory: "iii-0.27.0",
     url: "https://github.com/iii-hq/iii/releases/download/iii/v0.27.0/iii-x86_64-unknown-linux-gnu.tar.gz",
     sha256: "ce46e213165aab051b019da444a22ffad4b4e7f2a26c3d992bf6f62a4b6f37dd",
 };
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 const VOICE: Package = Package {
     name: "voice",
     directory: "voice-0.3.0",
@@ -69,6 +81,7 @@ const VOICE: Package = Package {
     url: "https://github.com/iii-hq/workers/releases/download/build-voice-c901b06d65bc827b7e1fc87a6a41f4c4a15b52d3/voice-x86_64-apple-darwin.tar.gz",
     sha256: "4630dd4e59e176e2bd45ee1ad74913358908f6e3f5994e92624408e9f8f83277",
 };
+#[cfg(unix)]
 const BINARY_LIMIT: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default)]
@@ -91,6 +104,7 @@ fn progress(
     });
 }
 
+#[cfg(unix)]
 struct Package {
     name: &'static str,
     directory: &'static str,
@@ -198,11 +212,15 @@ struct Download {
     installed: bool,
 }
 
+#[cfg(unix)]
 struct LocalServices {
     _voice: Child,
     _iii: Child,
     _lock: File,
 }
+
+#[cfg(windows)]
+struct LocalServices;
 
 pub(crate) struct Voice {
     client: IIIClient,
@@ -362,6 +380,18 @@ impl Voice {
         })))
     }
 
+    #[cfg(windows)]
+    pub(crate) async fn local(
+        _: Paths,
+        _: Option<&str>,
+        _: watch::Sender<ProgressUpdate>,
+    ) -> Result<Self> {
+        bail!(
+            "The pinned Voice Worker has no Windows release. Connect to another engine or use iii Cloud"
+        )
+    }
+
+    #[cfg(unix)]
     pub(crate) async fn local(
         paths: Paths,
         model: Option<&str>,
@@ -856,6 +886,7 @@ impl Drop for Voice {
     }
 }
 
+#[cfg(unix)]
 fn read_port(config: &Value) -> Result<u16> {
     config["workers"][0]["config"]["port"]
         .as_u64()
@@ -920,6 +951,7 @@ pub(crate) fn saved_endpoint_fields(address: &str) -> Result<(String, u16)> {
     Ok((address, port))
 }
 
+#[cfg(unix)]
 fn service(binary: &Path, directory: &Path, log: &str) -> Result<Command> {
     let mut command = crate::process::managed(binary);
     let log = File::create(directory.join(log))?;
@@ -934,6 +966,7 @@ fn service(binary: &Path, directory: &Path, log: &str) -> Result<Command> {
     Ok(command)
 }
 
+#[cfg(unix)]
 async fn install(
     http: &reqwest::Client,
     paths: &Paths,
@@ -980,6 +1013,7 @@ async fn install(
     Ok(target)
 }
 
+#[cfg(unix)]
 fn unpack_binary(bytes: &[u8], name: &str, binary: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(GzDecoder::new(bytes));
     for entry in archive.entries()? {
@@ -1317,6 +1351,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(unix)]
     #[ignore = "downloads the release binaries and model; set SOLETRANDO_TEST_WAV to a 16 kHz mono PCM16 speech fixture"]
     async fn published_voice_installs_and_transcribes_through_iii() -> Result<()> {
         let directory = tempfile::tempdir()?;

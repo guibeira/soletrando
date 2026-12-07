@@ -1,5 +1,5 @@
 #[cfg(target_os = "windows")]
-use crate::windows::WindowsAudioCapture;
+use crate::windows::audio::MicrophoneInput;
 
 use std::io::Cursor;
 #[cfg(target_os = "linux")]
@@ -95,11 +95,7 @@ pub(crate) struct Microphone {
 
 #[cfg(target_os = "windows")]
 pub(crate) async fn microphones() -> Result<Vec<Microphone>> {
-    // For now, return empty list - WASAPI enumeration can be added later
-    Ok(vec![Microphone {
-        id: None,
-        label: "System default".into(),
-    }])
+    tokio::task::spawn_blocking(crate::windows::audio::microphones).await?
 }
 
 #[cfg(target_os = "macos")]

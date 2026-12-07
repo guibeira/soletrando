@@ -1,4 +1,5 @@
 use std::io::ErrorKind;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,6 +28,8 @@ const PLATFORM: &str = if cfg!(target_os = "macos") {
 };
 const APP_NAME: &str = if cfg!(target_os = "macos") {
     "Soletrando for macOS"
+} else if cfg!(windows) {
+    "Soletrando for Windows"
 } else {
     "Soletrando for Linux"
 };
@@ -75,18 +78,30 @@ impl Session {
     }
 
     pub(crate) async fn load(file: &Path) -> Result<Option<Self>> {
-        let mut file = match tokio::fs::File::open(file).await {
+        let file = match tokio::fs::File::open(file).await {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("Cannot read the saved iii Cloud session"),
         };
         let metadata = file.metadata().await?;
-        if metadata.permissions().mode() & 0o077 != 0 || metadata.len() > 4096 {
+        #[cfg(unix)]
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Ok(None);
+        }
+        if metadata.len() > 4096 {
             return Ok(None);
         }
         use tokio::io::AsyncReadExt;
         let mut data = Vec::new();
-        file.read_to_end(&mut data).await?;
+        file.take(4097).read_to_end(&mut data).await?;
+        if data.len() > 4096 {
+            return Ok(None);
+        }
+        #[cfg(windows)]
+        let data = match crate::windows::session_bytes(&data, false) {
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(None),
+        };
         Ok(serde_json::from_slice::<Self>(&data)
             .ok()
             .filter(Self::valid))
@@ -95,9 +110,10 @@ impl Session {
     pub(crate) async fn save(self, file: PathBuf) -> Result<Self> {
         ensure!(self.valid(), ApiError::SignInRequired);
         tokio::task::spawn_blocking(move || {
-            // atomic_write uses a 0600 temporary file and preserves its mode on rename.
-            atomic_write(&file, &serde_json::to_vec(&self)?)
-                .context("Cannot store the iii Cloud session")?;
+            let bytes = serde_json::to_vec(&self)?;
+            #[cfg(windows)]
+            let bytes = crate::windows::session_bytes(&bytes, true)?;
+            atomic_write(&file, &bytes).context("Cannot store the iii Cloud session")?;
             Ok(self)
         })
         .await
@@ -467,11 +483,23 @@ mod tests {
             expires_at: "2099-03-01T12:00:00.123Z".into(),
         };
         session.save(file.clone()).await?;
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(&file)?.permissions().mode() & 0o777,
             0o600
         );
         assert!(Session::load(&file).await?.is_some());
+        #[cfg(windows)]
+        {
+            let stored = std::fs::read(&file)?;
+            assert!(
+                !stored
+                    .windows(test_token().len())
+                    .any(|w| w == test_token().as_bytes())
+            );
+            std::fs::write(&file, b"invalid DPAPI data")?;
+        }
+        #[cfg(unix)]
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
         assert!(Session::load(&file).await?.is_none());
         let expired = Session {

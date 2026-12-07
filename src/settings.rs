@@ -78,6 +78,30 @@ impl Paths {
         crate::macos::starts_at_login()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn starts_at_login(&self) -> bool {
+        crate::windows::starts_at_login()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn autostart(&self, enabled: bool) -> Result<()> {
+        crate::windows::set_login(enabled)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn discover() -> Result<Self> {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .context("Local AppData is unavailable")?
+            .join("Soletrando");
+        Ok(Self {
+            data: local.join("data"),
+            config: local.join("config"),
+        })
+    }
+
+    #[cfg(unix)]
     pub(crate) fn discover() -> Result<Self> {
         let home = std::env::var_os("HOME").context("The home directory is unavailable")?;
         #[cfg(target_os = "macos")]
@@ -106,7 +130,7 @@ impl Paths {
     fn settings_dir(&self) -> PathBuf {
         #[cfg(target_os = "linux")]
         return self.config.join("soletrando");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.config.clone()
     }
 

@@ -147,6 +147,23 @@ pub(crate) fn enable(
             }
         }
     }
+    #[cfg(windows)]
+    {
+        drop(requests);
+        let errors = sender.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("soletrando-shortcut".into())
+            .spawn(move || {
+                if let Err(error) = crate::windows::listen(sender) {
+                    let _ = errors.send(ShortcutEvent::Unavailable(format!("{error:#}")));
+                }
+            })
+        {
+            let (failed, receiver) = mpsc::unbounded_channel();
+            let _ = failed.send(ShortcutEvent::Unavailable(error.to_string()));
+            return (receiver, configure);
+        }
+    }
     (receiver, configure)
 }
 

@@ -1,5 +1,5 @@
-#[cfg(target_os = "windows")]
-mod windows;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod brand;
 mod cloud;
@@ -7,15 +7,18 @@ mod component_preview;
 mod engine;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(unix)]
 mod process;
 mod settings;
 mod setup;
 mod shortcut;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg_attr(target_os = "macos", path = "macos/tray.rs")]
+#[cfg_attr(windows, path = "tray/windows.rs")]
 mod tray;
 mod typing;
 mod ui;
+#[cfg(target_os = "windows")]
+mod windows;
 
 extern crate gpui_kit as gpui;
 
@@ -61,6 +64,8 @@ impl Render for Desktop {
                 .on_close_window(|_, window, cx| close_desktop_window(window, cx))
                 .child(Self::missing_window_controls(_window, cx))
         });
+        #[cfg(windows)]
+        let titlebar = titlebar.on_close_window(|_, window, cx| close_desktop_window(window, cx));
         #[cfg(not(target_os = "linux"))]
         let titlebar = Some(titlebar);
 
@@ -145,7 +150,6 @@ impl Desktop {
 }
 
 fn close_desktop_window(window: &mut Window, _cx: &mut App) {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if tray::minimize(window, _cx) {
         return;
     }
@@ -227,7 +231,6 @@ fn main() {
             },
             cx,
             |window, cx| {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if !preview {
                     window.on_window_should_close(cx, |window, cx| !tray::minimize(window, cx));
                 }
@@ -247,7 +250,6 @@ fn main() {
         );
         match result {
             Ok((_window, _)) => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if !preview {
                     tray::register(&handle, _window, cx);
                 }

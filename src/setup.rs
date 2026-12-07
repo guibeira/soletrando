@@ -361,7 +361,9 @@ impl Setup {
                     .flex()
                     .gap(px(theme::GAP * 2.0))
                     .when(compact, |row| row.flex_col())
-                    .child(div().flex().items_stretch().flex_1().min_w_0().child(local))
+                    .when(!cfg!(windows), |row| {
+                        row.child(div().flex().items_stretch().flex_1().min_w_0().child(local))
+                    })
                     .child(
                         div()
                             .flex()

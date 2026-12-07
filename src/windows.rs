@@ -1,237 +1,136 @@
-#![cfg(target_os = "windows")]
-//! Windows platform integration for Soletrando
-//!
-//! This module provides Windows-specific implementations for:
-//! - Audio capture using WASAPI
-//! - Text insertion using SendInput API
-//! - Global shortcuts using RegisterHotKey
+//! Native Windows desktop services.
 
-use anyhow::{Context, Result, bail};
-use tokio::sync::mpsc;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, TRUE, WPARAM};
-use windows::Win32::Media::Audio::*
-use windows::Win32::System::Com::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
-
-/// Audio capture configuration
-pub const SAMPLE_RATE: u32 = 16000;
-pub const CHANNELS: u32 = 1;
-pub const BITS_PER_SAMPLE: u32 = 16;
-
-/// Global shortcut IDs
-const SHORTCUT_ID: i32 = 1;
-const MODIFIER_KEYS: MODIFIERKEYS = MODIFIERKEYS {
-    flags: MODIFIER_KEYSTATE::CONTROL | MODIFIER_KEYSTATE::SHIFT,
+pub(crate) mod audio;
+use crate::shortcut::ShortcutEvent;
+use anyhow::{Context, Result, ensure};
+use std::{slice, thread, time::Duration};
+use tokio::sync::mpsc::UnboundedSender;
+use windows::{
+    Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, HLOCAL, LocalFree},
+        Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        },
+        UI::{
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
+                UnregisterHotKey, VK_SPACE,
+            },
+            WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY},
+        },
+    },
+    core::PCWSTR,
 };
-const VIRTUAL_KEY: VIRTUAL_KEY = VK_SPACE;
 
-/// Initialize COM for audio capture
-fn init_com() -> Result<()> {
+pub(crate) fn listen(sender: UnboundedSender<ShortcutEvent>) -> Result<()> {
+    const ID: i32 = 1;
+    // SAFETY: No window or callbacks: registration and the message queue belong to this thread.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .context("Failed to initialize COM")?;
+        RegisterHotKey(
+            None,
+            ID,
+            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+            VK_SPACE.0.into(),
+        )
     }
-    Ok(())
-}
-
-/// Cleanup COM
-fn uninit_com() {
-    unsafe {
-        CoUninitialize();
-    }
-}
-
-/// Audio capture using WASAPI
-pub struct WindowsAudioCapture {
-    capture_client: Option<IAudioCaptureClient>,
-    render_client: Option<IAudioClient>,
-    sender: mpsc::UnboundedSender<Vec<u8>>,
-}
-
-impl WindowsAudioCapture {
-    /// Start audio capture from the default microphone
-    pub fn start(sender: mpsc::UnboundedSender<Vec<u8>>) -> Result<Self> {
-        init_com()?;
-
-        unsafe {
-            // Initialize the audio client
-            let mut activate: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = activate
-                .GetDefaultAudioEndpoint(EDataFlow::eCapture, ERole::eMultimedia)?;
-
-            let mut audio_client: IAudioClient = device.Activate::<IAudioClient>()?;
-
-            // Initialize audio client in shared mode
-            let format = WAVEFORMATEX {
-                wFormatTag: WAVEFORMATEXTENSIBLE,
-                nChannels: CHANNELS as u16,
-                nSamplesPerSec: SAMPLE_RATE,
-                nAvgBytesPerSec: SAMPLE_RATE * (BITS_PER_SAMPLE / 8) * CHANNELS as u32,
-                nBlockAlign: (BITS_PER_SAMPLE / 8) * CHANNELS as u16,
-                wBitsPerSample: BITS_PER_SAMPLE as u16,
-                cbSize: 0,
-                ..Default::default()
-            };
-
-            audio_client.Initialize(
-                AUDCLNT_SHAREMODE::AUDCLNT_SHAREMODE_SHARED,
-                0,
-                std::time::Duration::from_millis(100),
-                std::time::Duration::from_millis(100),
-                &format,
-                None,
-            )?;
-
-            let capture_client = audio_client.GetService::<IAudioCaptureClient>()?;
-
-            Ok(Self {
-                capture_client: Some(capture_client),
-                render_client: Some(audio_client),
-                sender,
-            })
+    .context("Ctrl+Shift+Space is already in use or unavailable")?;
+    struct Registration;
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            // SAFETY: Dropped on the thread that registered ID.
+            let _ = unsafe { UnregisterHotKey(None, ID) };
         }
     }
-
-    /// Capture audio samples
-    pub fn capture(&mut self) -> Result<()> {
-        let Some(capture_client) = &self.capture_client else {
-            bail!("Capture client not initialized");
-        };
-
-        unsafe {
-            let mut frames = 0u32;
-            let mut packet = std::ptr::null_mut();
-
-            capture_client.GetNextBufferSize(&mut frames)?.ok();
-            capture_client.GetBuffer(&mut packet, &mut frames, None, None)?;
-
-            if !packet.is_null() && frames > 0 {
-                let bytes = std::slice::from_raw_parts(packet.cast::<u8>(), (frames * 2) as usize);
-                let _ = self.sender.send(bytes.to_vec());
-
-                capture_client.ReleaseBuffer(frames)?;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Stop audio capture
-    pub fn stop(&mut self) {
-        if let Some(client) = &self.render_client {
-            unsafe {
-                let _ = client.Stop();
-            }
-        }
-        self.capture_client = None;
-        self.render_client = None;
-        uninit_com();
-    }
-}
-
-/// Text insertion using SendInput API
-pub fn insert_text(text: &str) -> Result<()> {
-    unsafe {
-        let mut inputs = Vec::new();
-
-        for c in text.encode_utf16() {
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                u: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(c as u16),
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_UNICODE,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                u: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(c as u16),
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-        }
-
-        let sent = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-        if sent as usize != inputs.len() {
-            bail!("Failed to send all input events");
-        }
-    }
-
-    Ok(())
-}
-
-/// Global shortcut handler
-pub struct ShortcutHandler {
-    hwnd: HWND,
-}
-
-impl ShortcutHandler {
-    /// Register global shortcut Ctrl+Shift+Space
-    pub fn register() -> Result<Self> {
-        unsafe {
-            let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                WS_OVERLAPPED,
-                0, 0, 0, 0,
-                None, None, None, None,
-            )?;
-
-            if !RegisterHotKey(
-                hwnd,
-                SHORTCUT_ID,
-                MODIFIER_KEYS.flags,
-                VIRTUAL_KEY.0 as u32,
-            ).as_bool() {
-                bail!("Failed to register global shortcut");
-            }
-
-            Ok(Self { hwnd })
-        }
-    }
-
-    /// Wait for shortcut press
-    pub fn wait_for_press(&self) -> Result<()> {
-        unsafe {
-            let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == SHORTCUT_ID {
-                    return Ok(());
+    let _registration = Registration;
+    let _ = sender.send(ShortcutEvent::Ready("Ctrl+Shift+Space".into(), false));
+    let mut down = false;
+    while !sender.is_closed() {
+        let mut msg = MSG::default();
+        // SAFETY: msg is writable and we only consume hotkey messages on our private thread.
+        while unsafe { PeekMessageW(&mut msg, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
+            if msg.wParam.0 == ID as usize {
+                // MOD_NOREPEAT means a second message represents a new press, even if both
+                // edges fell between polls. Preserve their order for rapid toggle taps.
+                if down {
+                    let _ = sender.send(ShortcutEvent::Released);
                 }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                let _ = sender.send(ShortcutEvent::Pressed);
+                down = true;
             }
         }
-        Ok(())
-    }
-
-    /// Unregister global shortcut
-    pub fn unregister(&self) {
-        unsafe {
-            let _ = UnregisterHotKey(self.hwnd, SHORTCUT_ID);
-            let _ = DestroyWindow(self.hwnd);
+        // SAFETY: Only check release of the registered Space key, and only after WM_HOTKEY.
+        if down && unsafe { GetAsyncKeyState(VK_SPACE.0.into()) } >= 0 {
+            let _ = sender.send(ShortcutEvent::Released);
+            down = false;
         }
+        thread::sleep(Duration::from_millis(if down { 8 } else { 35 }));
     }
+    Ok(())
 }
 
-impl Drop for ShortcutHandler {
-    fn drop(&mut self) {
-        self.unregister();
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "Soletrando";
+
+pub(crate) fn starts_at_login() -> bool {
+    windows_registry::CURRENT_USER
+        .open(RUN)
+        .and_then(|k| k.get_string(NAME))
+        .is_ok()
+}
+
+pub(crate) fn set_login(enable: bool) -> Result<()> {
+    let key = windows_registry::CURRENT_USER.create(RUN)?;
+    if enable {
+        let exe = std::env::current_exe()?;
+        let path = exe
+            .to_str()
+            .context("The executable path is not valid Unicode")?;
+        key.set_string(NAME, format!("\"{path}\""))?;
+    } else if let Err(error) = key.remove_value(NAME)
+        && error.code() != ERROR_FILE_NOT_FOUND.to_hresult()
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Protect or restore a session with the current user's DPAPI key (never machine-wide).
+pub(crate) fn session_bytes(bytes: &[u8], protect: bool) -> Result<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len().try_into()?,
+        pbData: bytes.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: DPAPI only reads input, initializes output on success, and allocates its
+    // buffer with LocalAlloc. Copy before freeing; never expose the token in error text.
+    unsafe {
+        if protect {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        }?;
+        ensure!(
+            !output.pbData.is_null(),
+            "Windows did not return session data"
+        );
+        let result = slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(result)
     }
 }

@@ -1,5 +1,5 @@
 #[cfg(target_os = "windows")]
-use crate::windows::insert_text as windows_insert_text;
+mod windows;
 
 #[cfg(target_os = "linux")]
 mod accessibility;
@@ -9,10 +9,10 @@ mod ibus;
 pub(crate) async fn insert(text: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        windows_insert_text(text)?;
+        windows::insert(text)?;
         return Ok(());
     }
-    
+
     #[cfg(target_os = "linux")]
     {
         use anyhow::Context;

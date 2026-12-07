@@ -2,45 +2,31 @@ name: Windows Build
 
 on:
   push:
-    branches: [ main, feature/windows-support ]
+    branches: [main, feature/windows-support]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
   build:
-    name: Build (Windows MSVC)
+    name: Build, test and package (Windows x64 MSVC)
     runs-on: windows-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: x86_64-pc-windows-msvc
-        
-    - name: Cache dependencies
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-
-          
-    - name: Build
-      run: cargo build --locked --release
-      
-    - name: Upload build artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: soletrando-windows
-        path: |
-          target/release/soletrando.exe
-        retention-days: 30
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the application and tests
+        run: cargo check --locked --all-targets --release
+      - name: Build the desktop executable
+        run: cargo build --locked --release
+      - name: Run unit tests
+        run: cargo test --locked --release
+      - name: Build the per-user installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging/windows/soletrando.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Soletrando-Windows-x64
+          path: dist/Soletrando-Windows-x64-Setup.exe
+          if-no-files-found: error

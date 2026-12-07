@@ -256,7 +256,6 @@ impl Setup {
     }
 
     fn update_tray(&self, cx: &gpui::App) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use crate::tray::{self, Status};
             let status = if self.preferences.is_some() && !self.engine_online() {
@@ -268,8 +267,6 @@ impl Setup {
             };
             tray::set_status(status, cx);
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let _ = cx;
     }
 
     fn show_engine_offline(&mut self, window: &Window, cx: &mut Context<Self>) {

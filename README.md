@@ -14,6 +14,12 @@ To switch an existing connection, open **Settings → General → Change engine*
 
 The [Android app](android/README.md) uses the same Voice Worker through a floating microphone next to editable text.
 
+## Windows x64 (preview)
+
+Download `Soletrando-Windows-x64` from a successful [Windows Build](https://github.com/guibeira/soletrando/actions/workflows/windows.yml) run, extract the ZIP, and run the per-user installer. The preview installer is unsigned. Keep Windows security policies enabled; on managed devices, use an administrator-approved distribution path.
+
+Choose **Address and port** or **iii Cloud**. Windows records the selected microphone using WASAPI and types into a focused, non-elevated app with `Ctrl+Shift+Space`. Closing the window minimizes it when the notification area icon is available. Choose **Quit Soletrando** from the icon's menu to exit. [Build instructions and manual acceptance checklist](WINDOWS_PLAN.md).
+
 ## Install on macOS
 
 Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successful run for `main` and download the artifact for your Mac. Choose `Soletrando-aarch64-apple-darwin` for Apple Silicon or `Soletrando-x86_64-apple-darwin` for Intel. [macOS app builds](https://github.com/guibeira/soletrando/actions/workflows/macos.yml?query=branch%3Amain)
