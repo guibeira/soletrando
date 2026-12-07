@@ -1,0 +1,13 @@
+name: Windows Test
+
+on:
+  push:
+    branches: [ feature/windows-support ]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+    - run: echo "Hello Windows"
+    - run: rustc --version
+    - run: cargo --version
