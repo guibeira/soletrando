@@ -1,3 +1,6 @@
+#[cfg(target_os = "windows")]
+use crate::windows::WindowsAudioCapture;
+
 use std::io::Cursor;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
@@ -88,6 +91,15 @@ impl VoiceMeter {
 pub(crate) struct Microphone {
     pub(crate) id: Option<String>,
     pub(crate) label: String,
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn microphones() -> Result<Vec<Microphone>> {
+    // For now, return empty list - WASAPI enumeration can be added later
+    Ok(vec![Microphone {
+        id: None,
+        label: "System default".into(),
+    }])
 }
 
 #[cfg(target_os = "macos")]
