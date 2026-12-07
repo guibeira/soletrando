@@ -181,7 +181,6 @@ impl Setup {
             .min_h_0()
             .flex()
             .flex_col()
-            .justify_between()
             .border_r_1()
             .border_color(rgb(theme::BORDER))
             .bg(rgb(theme::SURFACE))
@@ -265,14 +264,6 @@ impl Setup {
                                     .child(section.title())
                             })),
                     ),
-            )
-            .child(
-                div()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .text_size(px(theme::SMALL))
-                    .text_color(rgb(theme::MUTED))
-                    .child(concat!("v", env!("CARGO_PKG_VERSION"), " · whisper.cpp")),
             )
     }
 
