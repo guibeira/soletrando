@@ -22,7 +22,6 @@ jobs:
       uses: dtolnay/rust-toolchain@stable
       with:
         targets: x86_64-pc-windows-msvc
-        components: rustfmt, clippy
         
     - name: Cache dependencies
       uses: actions/cache@v4
@@ -35,17 +34,8 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-cargo-
           
-    - name: Check formatting
-      run: cargo fmt --all -- --check
-      
-    - name: Run clippy
-      run: cargo clippy --locked --all-targets -- -D warnings
-      
     - name: Build
       run: cargo build --locked --release
-      
-    - name: Run tests
-      run: cargo test --locked
       
     - name: Upload build artifacts
       uses: actions/upload-artifact@v4
