@@ -58,14 +58,25 @@ Add Windows support to Soletrando, a GPUI-based desktop dictation client that co
 - `winit` (already included via gpui-kit) for window management
 - Audio capture library (cpal or direct WASAPI)
 
-### Build considerations:
-- Target: `x86_64-pc-windows-msvc` or `x86_64-pc-windows-gnu`
-- Current blocker: `ring` crate requires C compiler for Windows
-  - Solution: Switch to `rustls` with `aws-lc-rs` feature (already supported)
-  - Or use `rustls-tls-native-roots` to avoid ring
+## Build considerations:
+
+**Target**: `x86_64-pc-windows-msvc` (MSVC) - decisão tomada
+
+**Racional**:
+- MSVC é o target nativo do Windows e tem melhor suporte
+- GitHub Actions tem runners Windows com MSVC pré-instalado
+- Evita dependência de GCC MinGW (necessário para ring no Windows GNU)
+- ring funciona nativamente com MSVC sem problemas
+- Performance melhorada com otimizações MSVC
+
+**Alternativa descartada**: `x86_64-pc-windows-gnu` requer GCC MinGW para compilar ring
+
+**Requisitos de build**:
+- Visual Studio Build Tools 2022 (ou superior)
+- Rust com target MSVC instalado
+- Windows 10 SDK
 
 ## Implementation Phases
-
 ### Phase 1: Build Infrastructure
 - [ ] Update Cargo.toml with Windows dependencies
 - [ ] Configure rustls to use aws-lc-rs instead of ring
