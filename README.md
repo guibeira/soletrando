@@ -12,13 +12,17 @@ If Voice Worker is missing and the Cloud Computer allows installation, select **
 
 To switch an existing connection, open **Settings → General → Change engine**. Soletrando keeps your current connection until you confirm the replacement. The Cloud session is stored in a separate file with access only for your local user.
 
-The [Android app](android/README.md) uses the same Voice Worker through a floating microphone next to editable text.
+The [smartphone app](android/README.md) uses the same Voice Worker through a floating microphone next to editable text.
+
+## Download Soletrando
+
+Download the installer for your device from the [GitHub Releases page](https://github.com/guibeira/soletrando/releases). Each release includes macOS (Apple Silicon and Intel), Linux x86-64 (`.deb` and `.tar.gz`), the signed smartphone APK, and `SHA256SUMS` to verify the files.
 
 ## Install on macOS
 
-Sign in to GitHub with access to `guibeira/soletrando`. Open the latest successful run for `main` and download the artifact for your Mac. Choose `Soletrando-aarch64-apple-darwin` for Apple Silicon or `Soletrando-x86_64-apple-darwin` for Intel. [macOS app builds](https://github.com/guibeira/soletrando/actions/workflows/macos.yml?query=branch%3Amain)
+From [Releases](https://github.com/guibeira/soletrando/releases), download `Soletrando-<version>-macos-arm64.zip` for Apple Silicon or `Soletrando-<version>-macos-x86_64.zip` for Intel.
 
-Extract the app ZIP inside the artifact, move `Soletrando.app` to Applications, and open it. The test package uses ad hoc signing. If macOS blocks the first launch, open **System Settings → Privacy & Security** and select **Open Anyway** for Soletrando.
+Extract the ZIP, move `Soletrando.app` to Applications, and open it. Stable releases require Developer ID signing and notarization. Preview releases use ad hoc signing; macOS may require **System Settings → Privacy & Security → Open Anyway** for Soletrando.
 
 Choose **Set up locally** to install iii and Voice, or **Connect to another computer** to use an engine by address and port. Both paths use the microphone on your Mac. On **Microphone**, allow access, then select **Continue**. You can also test your input here. On **Accessibility**, select **Open System Settings** and enable Soletrando in **Privacy & Security → Accessibility**. Return to the app and select **Continue** when it shows **Allowed**. If you already granted access, you can continue immediately. After you finish setup, the app reopens in **Desktop Settings**.
 
@@ -38,11 +42,13 @@ bash scripts/package-macos.sh
 
 To preserve the app's signing identity across updates, set `SOLETRANDO_CODESIGN_IDENTITY` to the same Developer ID Application identity available in your signing keychain for each build. Without this setting, the packaging script produces an ad hoc test build.
 
-## Run on Linux
+## Install on Linux
 
-```sh
-cargo run --locked
-```
+Download `Soletrando-<version>-linux-amd64.deb` from Releases. On Debian 12 or a compatible Ubuntu system, install the downloaded package with your package manager or `sudo apt install ./Soletrando-<version>-linux-amd64.deb`. Launch Soletrando from the app menu.
+
+The `Soletrando-<version>-linux-x86_64.tar.gz` is an alternative for other glibc 2.36+ x86-64 desktops. Extract it, check `INSTALL.txt` for the system dependencies, and run `./soletrando` in the extracted folder.
+
+For development from source, run `cargo run --locked`.
 
 The app uses `pw-dump` and `pw-record` from the desktop's PipeWire tools for microphone discovery and capture. Local inference needs a CPU with AVX2, FMA, F16C, BMI2, and SSE4.2. Voice selects its compute device on the engine host. The local installer downloads and verifies pinned iii and Voice binaries in the user's data directory. Whisper is in the Voice binary.
 
@@ -69,11 +75,23 @@ Enter an IP address or hostname in **Address** and the iii listener port in **Po
 
 **Enable global shortcut** registers `Ctrl+Shift+Space` on X11 if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
 
-On GNOME/Wayland, users can optionally dedicate the right Ctrl key to dictation with `python3 scripts/gnome-right-ctrl.py enable`. This changes its XKB mapping to F13 throughout the desktop; left Ctrl still works normally. Restart Soletrando and approve its F13 shortcut in the desktop portal. A fresh GNOME login may be needed for newly installed XKB files. Use `python3 scripts/gnome-right-ctrl.py disable` and restart the app to restore the normal Ctrl behavior. The app uses the usual shortcut on other installations and never reads unrelated keyboard input.
+On GNOME/Wayland, users can optionally dedicate the right Ctrl key to dictation with `python3 scripts/gnome-right-ctrl.py enable`. For a `.deb` installation, the script is at `/usr/share/soletrando/gnome-right-ctrl.py`. This changes its XKB mapping to F13 throughout the desktop; left Ctrl still works normally. Restart Soletrando and approve its F13 shortcut in the desktop portal. A fresh GNOME login may be needed for newly installed XKB files. Use `python3 scripts/gnome-right-ctrl.py disable` and restart the app to restore the normal Ctrl behavior. The app uses the usual shortcut on other installations and never reads unrelated keyboard input.
 
 **General → Show indicator** controls the floating indicator. The green waveform rises with speech, settles during pauses, and disappears when capture ends. A stationary red trace briefly signals an offline engine when you try to dictate. The indicator uses a non-focusable surface on X11 and Wayland compositors with layer-shell. On GNOME Wayland it uses XWayland.
 
 Use the global shortcut in **Test field** to check text insertion. **Test** records a sample and shows the result under **Last transcription**. Turn on **Keep dictation history** in **History** to save future dictations on this computer.
+
+## Publish a release
+
+Maintainers: open **Actions → Soletrando release → Run workflow** on GitHub, select `main`, and enter a new version such as `0.1.0`. Leave **Publish** checked to publish downloads, or uncheck it to validate all builds without creating a tag or release. The version must be newer than all existing `vMAJOR.MINOR.PATCH` tags. The workflow builds the selected commit, sets the version in the desktop UI, bundle, Linux package and APK, and includes the commits since the previous release in the release notes. All platform jobs must succeed before publication.
+
+Keep **Prerelease** enabled until Apple production signing is configured. Preview releases contain an ad hoc Mac build; stable releases require Developer ID and notarization. Mobile builds always require the same persistent signing key. Repository Actions Secrets:
+
+- `SOLETRANDO_MOBILE_KEYSTORE_BASE64` — Base64 of the private PKCS#12 signing key, alias `soletrando`.
+- `SOLETRANDO_MOBILE_KEYSTORE_PASSWORD` — Its password. Keep a secure backup of the key and password outside Git to preserve update compatibility.
+- For stable macOS releases: `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_APP_PASSWORD`, and `MACOS_NOTARY_TEAM_ID`. These are a Developer ID Application PKCS#12 certificate and Apple notarization credentials.
+
+Never commit signing credentials or private keys. The workflow verifies the signed APK metadata, verifies Mac signing, and publishes file checksums.
 
 ## Verify
 

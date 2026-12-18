@@ -219,14 +219,14 @@ fn component() -> Result<Value<'static>> {
         .add_field("") // Setup command.
         .add_field("") // Layout variant.
         .add_field("") // Layout options.
-        .add_field(env!("CARGO_PKG_VERSION"))
+        .add_field(crate::VERSION)
         .add_field("") // Text domain.
         .add_field("") // Icon property.
         .build()?;
     let component = serializable("IBusComponent")
         .add_field("dev.soletrando.InputEngine")
         .add_field("Soletrando dictation input")
-        .add_field(env!("CARGO_PKG_VERSION"))
+        .add_field(crate::VERSION)
         .add_field("") // License.
         .add_field("") // Author.
         .add_field("") // Homepage.

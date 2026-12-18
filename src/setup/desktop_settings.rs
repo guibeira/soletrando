@@ -974,10 +974,7 @@ impl Setup {
                         .items_center()
                         .gap(px(12.))
                         .child(crate::brand::mark(36.))
-                        .child(labeled(
-                            "Soletrando",
-                            concat!("Version ", env!("CARGO_PKG_VERSION")),
-                        )),
+                        .child(labeled("Soletrando", format!("Version {}", crate::VERSION))),
                 )
                 .child(labeled("Speech backend", "Voice Worker · whisper.cpp"))
                 .child(labeled("Desktop platform", std::env::consts::OS)),

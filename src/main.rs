@@ -18,6 +18,10 @@ mod ui;
 extern crate gpui_kit as gpui;
 
 const APP_ID: &str = "dev.soletrando.desktop";
+pub(crate) const VERSION: &str = match option_env!("SOLETRANDO_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, FontWeight, IntoElement, Window, WindowBounds,

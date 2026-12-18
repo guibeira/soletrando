@@ -1,0 +1,263 @@
+name: Soletrando release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (e.g. 0.1.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Preview release (macOS ad hoc signing)'
+        type: boolean
+        default: true
+      publish:
+        description: 'Publish to GitHub Releases (uncheck to build only)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soletrando-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Validate the release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Run releases from main.' >&2
+            exit 1
+          fi
+          python3 -B -m unittest discover -s scripts -p test_release_version.py
+          python3 scripts/release-version.py "$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    container: rust:1.100-bookworm
+    env:
+      SOLETRANDO_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config dpkg-dev
+      - name: Test and build Linux
+        run: |
+          cargo test --locked --release --bin soletrando
+          cargo build --locked --release
+      - name: Package Linux installers
+        run: bash scripts/package-linux.sh "$SOLETRANDO_RELEASE_VERSION" target/release/soletrando
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/linux/Soletrando-*
+          if-no-files-found: error
+
+  macos:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      SOLETRANDO_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Rust
+        run: |
+          rustup update stable
+          rustup default stable
+      - name: Test macOS
+        run: cargo test --locked --release --target "$TARGET"
+      - name: Sign, package and notarize when required
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_APP_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD }}
+          MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          signing=$(mktemp -d "$RUNNER_TEMP/soletrando-signing.XXXXXXXX")
+          keychain="$signing/release.keychain-db"
+          cleanup() {
+            if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
+            rm -rf "$signing"
+          }
+          trap cleanup EXIT
+          if [[ "$PRERELEASE" == true ]]; then
+            export SOLETRANDO_CODESIGN_IDENTITY=-
+          else
+            for name in MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_NOTARY_APPLE_ID MACOS_NOTARY_APP_PASSWORD MACOS_NOTARY_TEAM_ID; do
+              if [[ -z "${!name}" ]]; then
+                echo "Missing $name. Enable prerelease for an ad hoc Mac build." >&2
+                exit 1
+              fi
+            done
+            printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 -D > "$signing/certificate.p12"
+            password=$(openssl rand -hex 32)
+            security create-keychain -p "$password" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$password" "$keychain"
+            security import "$signing/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+            security list-keychains -d user -s "$keychain"
+            SOLETRANDO_CODESIGN_IDENTITY=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ && !found { print $2; found=1 }')
+            [[ "$SOLETRANDO_CODESIGN_IDENTITY" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo 'A Developer ID Application certificate is required.' >&2; exit 1; }
+            export SOLETRANDO_CODESIGN_IDENTITY
+          fi
+          bash scripts/package-macos.sh
+          archive="dist/$TARGET/Soletrando-$TARGET.zip"
+          app="dist/$TARGET/Soletrando.app"
+          if [[ "$PRERELEASE" != true ]]; then
+            xcrun notarytool submit "$archive" --apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_APP_PASSWORD" --team-id "$MACOS_NOTARY_TEAM_ID" --wait
+            xcrun stapler staple "$app"
+            xcrun stapler validate "$app"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$signing/notarized.zip"
+            mv "$signing/notarized.zip" "$archive"
+          fi
+          mkdir -p release-assets
+          cp "$archive" "release-assets/Soletrando-$SOLETRANDO_RELEASE_VERSION-macos-$ARCH.zip"
+          test -s "release-assets/Soletrando-$SOLETRANDO_RELEASE_VERSION-macos-$ARCH.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: release-assets/*.zip
+          if-no-files-found: error
+
+  smartphone:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install SDK components
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Test and build the APK
+        run: bash android/build.sh "-PsoletrandoVersion=$VERSION" "-PsoletrandoVersionCode=$VERSION_CODE" :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - name: Sign and verify the release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SOLETRANDO_MOBILE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SOLETRANDO_MOBILE_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" ]] || { echo 'The persistent mobile signing key is required.' >&2; exit 1; }
+          umask 077
+          signing=$(mktemp -d "$RUNNER_TEMP/soletrando-mobile.XXXXXXXX")
+          trap 'rm -rf "$signing"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing/keystore.p12"
+          printf '%s' "$KEYSTORE_PASSWORD" > "$signing/password"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          "$tools/zipalign" -f -P 16 4 "$unsigned" "$signing/aligned.apk"
+          mkdir -p release-assets
+          apk="release-assets/Soletrando-$VERSION-smartphone.apk"
+          "$tools/apksigner" sign --ks "$signing/keystore.p12" --ks-key-alias soletrando --ks-pass "file:$signing/password" --out "$apk" "$signing/aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          badging=$("$tools/aapt" dump badging "$apk")
+          [[ "$badging" == "package: name='dev.soletrando.android' versionCode='$VERSION_CODE' versionName='$VERSION'"* ]] || { echo 'Unexpected APK metadata.' >&2; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-smartphone
+          path: release-assets/*.apk
+          if-no-files-found: error
+
+  publish:
+    if: ${{ inputs.publish }}
+    needs: [prepare, linux, macos, smartphone]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+      PRERELEASE: ${{ inputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Validate assets and publish the release
+        run: |
+          set -euo pipefail
+          assets=(
+            "Soletrando-$VERSION-linux-amd64.deb"
+            "Soletrando-$VERSION-linux-x86_64.tar.gz"
+            "Soletrando-$VERSION-macos-arm64.zip"
+            "Soletrando-$VERSION-macos-x86_64.zip"
+            "Soletrando-$VERSION-smartphone.apk"
+          )
+          for asset in "${assets[@]}"; do test -s "release-assets/$asset"; done
+          (cd release-assets && sha256sum "${assets[@]}" > SHA256SUMS)
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo '## Downloads'
+            echo '- macOS 13+: Apple Silicon (arm64) or Intel (x86_64). Extract the ZIP and move Soletrando.app to Applications.'
+            echo '- Linux x86-64: install the .deb on Debian/Ubuntu, or extract the tar.gz and run the binary on a compatible glibc desktop.'
+            echo '- Smartphone (Android 13+): install the signed APK. Enable installation from the download source only if prompted.'
+            echo '- Verify downloads against SHA256SUMS.'
+            if [[ "$PRERELEASE" == true ]]; then
+              echo ''
+              echo '**Preview:** the Mac builds are ad hoc signed and are not notarized. Gatekeeper may require approval in Privacy & Security. Existing test builds may require new permissions.'
+            fi
+            echo ''
+            echo '## Changes since the last release'
+            if [[ -z "$PREVIOUS_TAG" ]]; then
+              git log --reverse --format='- %s (%h)' "$GITHUB_SHA"
+            else
+              git log --reverse --format='- %s (%h)' "$PREVIOUS_TAG..$GITHUB_SHA"
+            fi
+          } > "$notes"
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease --latest=false); fi
+          paths=()
+          for asset in "${assets[@]}" SHA256SUMS; do paths+=("release-assets/$asset"); done
+          gh release create "$TAG" "${paths[@]}" --target "$GITHUB_SHA" --title "Soletrando $VERSION" --notes-file "$notes" "${flags[@]}"

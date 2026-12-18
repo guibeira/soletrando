@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 cd "$(dirname "$0")/.."
 if [[ "$(uname -s)" != Darwin ]]; then
@@ -22,6 +23,10 @@ archive="$output/Soletrando-$target.zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary" "$app/Contents/MacOS/soletrando"
 install -m 644 packaging/macos/Info.plist "$app/Contents/Info.plist"
+if [[ -n "${SOLETRANDO_RELEASE_VERSION:-}" ]]; then
+    plutil -replace CFBundleShortVersionString -string "$SOLETRANDO_RELEASE_VERSION" "$app/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string "$SOLETRANDO_RELEASE_VERSION" "$app/Contents/Info.plist"
+fi
 
 icon_work=$(mktemp -d "${TMPDIR:-/tmp}/soletrando-icon.XXXXXXXX")
 trap 'rm -rf "$icon_work"' EXIT
@@ -37,7 +42,13 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Soletrando.icns"
 
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign "${SOLETRANDO_CODESIGN_IDENTITY:--}" "$app"
+identity="${SOLETRANDO_CODESIGN_IDENTITY:--}"
+if [[ "$identity" == - ]]; then
+    codesign --force --sign - "$app"
+else
+    codesign --force --sign "$identity" --options runtime --timestamp \
+        --entitlements packaging/macos/Entitlements.plist "$app"
+fi
 codesign --verify --strict "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 printf '%s\n' "$app" "$archive"

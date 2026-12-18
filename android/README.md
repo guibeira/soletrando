@@ -2,6 +2,10 @@
 
 The Android app follows the **03 · Android app** boards in Soletrando's Penpot file. The floating mic appears next to an active text field on Android 13 or newer and keeps the app's normal keyboard available.
 
+## Download the app
+
+Open [Soletrando Releases](https://github.com/guibeira/soletrando/releases), download `Soletrando-<version>-smartphone.apk`, and install it on your smartphone with Android 13 or newer. The APK is signed with the permanent release key so future releases can update it. A previously installed test build signed with another key cannot be updated in place; preserve its settings before replacing it.
+
 ## Build and install
 
 Set `ANDROID_HOME` to an SDK with Android platform 36 and build tools 35.0.0. The build script runs Gradle and Java 17 in Docker.
