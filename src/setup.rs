@@ -2,7 +2,7 @@ mod cloud_flow;
 mod cloud_screens;
 mod desktop_settings;
 mod flow;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod network_sharing;
 mod overlay;
 #[cfg(target_os = "macos")]
@@ -155,9 +155,9 @@ pub(crate) struct Setup {
     dictating: bool,
     preferences: Option<Preferences>,
     settings_section: SettingsSection,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     network_sharing: Option<network_sharing::Scan>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     network_sharing_task: Option<Task<()>>,
     cloud: cloud_flow::CloudFlow,
     shortcut_test: Entity<InputState>,
@@ -270,9 +270,9 @@ impl Setup {
             dictating: false,
             preferences,
             settings_section: SettingsSection::Shortcut,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             network_sharing: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             network_sharing_task: None,
             cloud: cloud_flow::CloudFlow::default(),
             shortcut_test,
@@ -284,7 +284,7 @@ impl Setup {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn sync_network_sharing(&mut self, cx: &mut Context<Self>) {
         let origin = if matches!(self.page, Page::Settings)
             && self.settings_section == SettingsSection::General
@@ -480,7 +480,7 @@ impl Render for Setup {
         let stack_choices = viewport.width < px(760.0);
         let engine_page = matches!(self.page, Page::Engine);
         let settings = matches!(self.page, Page::Settings);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.sync_network_sharing(cx);
 
         div()

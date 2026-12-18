@@ -179,6 +179,67 @@ async fn open_portal_session()
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PortalBinding {
+    Default,
+    RightCtrl,
+}
+
+#[cfg(target_os = "linux")]
+impl PortalBinding {
+    fn from_xkb_options(options: &str) -> Self {
+        if options
+            .split(['\'', '"'])
+            .any(|option| option == "soletrando:rctrl")
+        {
+            Self::RightCtrl
+        } else {
+            Self::Default
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Default => "dictate",
+            Self::RightCtrl => "dictate-right-ctrl",
+        }
+    }
+
+    fn trigger(self) -> &'static str {
+        match self {
+            Self::Default => "CTRL+SHIFT+space",
+            Self::RightCtrl => "F13",
+        }
+    }
+
+    fn label(self, description: &str) -> String {
+        let label = shortcut_label(description);
+        if self == Self::RightCtrl && label.eq_ignore_ascii_case("F13") {
+            "Right Ctrl".into()
+        } else {
+            label
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn portal_binding() -> PortalBinding {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        crate::process::managed("gsettings")
+            .args(["get", "org.gnome.desktop.input-sources", "xkb-options"])
+            .output(),
+    )
+    .await;
+    match output {
+        Ok(Ok(output)) if output.status.success() => {
+            PortalBinding::from_xkb_options(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => PortalBinding::Default,
+    }
+}
+
+#[cfg(target_os = "linux")]
 async fn portal(
     sender: &mpsc::UnboundedSender<ShortcutEvent>,
     mut requests: UnboundedReceiver<()>,
@@ -204,9 +265,10 @@ async fn portal(
     .await?;
     let mut signals = signals.receive_all_signals().await?;
     let mut closed = session.receive_closed().await?;
+    let choice = portal_binding().await;
     let shortcuts = [
-        NewShortcut::new("dictate", "Start or stop Soletrando dictation")
-            .preferred_trigger("CTRL+SHIFT+space"),
+        NewShortcut::new(choice.id(), "Start or stop Soletrando dictation")
+            .preferred_trigger(choice.trigger()),
     ];
     let reply = portal
         .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
@@ -215,7 +277,7 @@ async fn portal(
     let binding = reply
         .shortcuts()
         .iter()
-        .find(|shortcut| shortcut.id() == "dictate")
+        .find(|shortcut| shortcut.id() == choice.id())
         .context("No global shortcut was assigned")?;
     let opens_gnome_settings = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
         desktop
@@ -224,7 +286,7 @@ async fn portal(
     });
     let editable = portal.version() >= 2 || opens_gnome_settings;
     let _ = sender.send(ShortcutEvent::Ready(
-        shortcut_label(binding.trigger_description()),
+        choice.label(binding.trigger_description()),
         editable,
     ));
     let mut key = PortalKey::default();
@@ -255,15 +317,15 @@ async fn portal(
                     Some("ShortcutsChanged") => {
                         let (path, shortcuts) = event.body().deserialize::<(OwnedObjectPath, Vec<Shortcut>)>()?;
                         if session_path.as_str() == Some(path.as_str())
-                            && let Some(binding) = shortcuts.iter().find(|shortcut| shortcut.id() == "dictate") {
-                            let _ = sender.send(ShortcutEvent::Ready(shortcut_label(binding.trigger_description()), editable));
+                            && let Some(binding) = shortcuts.iter().find(|shortcut| shortcut.id() == choice.id()) {
+                            let _ = sender.send(ShortcutEvent::Ready(choice.label(binding.trigger_description()), editable));
                         }
                         continue;
                     }
                     _ => continue,
                 };
                 let (path, id, timestamp, _) = event.body().deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()?;
-                if session_path.as_str() == Some(path.as_str()) && id == "dictate"
+                if session_path.as_str() == Some(path.as_str()) && id == choice.id()
                     && let Some(event) = key.update(now_pressed, timestamp, tokio::time::Instant::now(), *mode.borrow())
                 {
                     let _ = sender.send(event);
@@ -326,6 +388,28 @@ fn shortcut_label(description: &str) -> String {
     }
     label.push(&key);
     label.join(" + ")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn dedicated_right_ctrl_uses_its_own_portal_binding() {
+    let dedicated = PortalBinding::from_xkb_options("['compose:ralt', 'soletrando:rctrl']");
+    assert_eq!(dedicated, PortalBinding::RightCtrl);
+    assert_eq!(dedicated.id(), "dictate-right-ctrl");
+    assert_eq!(dedicated.trigger(), "F13");
+    assert_eq!(dedicated.label("Press F13"), "Right Ctrl");
+    assert_eq!(dedicated.label("Press <Control>space"), "Ctrl + Space");
+    for options in [
+        "@as []",
+        "['soletrando:ralt']",
+        "['other:soletrando:rctrl']",
+    ] {
+        assert_eq!(
+            PortalBinding::from_xkb_options(options),
+            PortalBinding::Default
+        );
+    }
+    assert_eq!(PortalBinding::Default.trigger(), "CTRL+SHIFT+space");
 }
 
 #[cfg(all(test, target_os = "linux"))]

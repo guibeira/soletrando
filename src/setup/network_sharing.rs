@@ -1,12 +1,18 @@
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::{
     net::{IpAddr, Ipv4Addr},
-    path::Path,
     time::Duration,
 };
 
 use reqwest::{Client, StatusCode, header};
 use serde::Deserialize;
 use url::Url;
+
+#[cfg(any(target_os = "macos", test))]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::lan_address;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(900);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
@@ -27,6 +33,7 @@ pub(super) struct Scan {
     pub results: Option<Vec<Address>>,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Deserialize)]
 struct Route {
     dev: Option<String>,
@@ -36,12 +43,14 @@ struct Route {
     metric: u32,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Deserialize)]
 struct Interface {
     ifname: String,
     addr_info: Vec<InterfaceAddress>,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Deserialize)]
 struct InterfaceAddress {
     local: Ipv4Addr,
@@ -55,20 +64,26 @@ struct TailscaleStatus {
     addresses: Option<Vec<IpAddr>>,
 }
 
-async fn output<T: serde::de::DeserializeOwned>(program: &str, args: &[&str]) -> Option<T> {
-    let result = tokio::time::timeout(
-        COMMAND_TIMEOUT,
-        crate::process::managed(program).args(args).output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !result.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&result.stdout).ok()
+async fn stdout(mut command: tokio::process::Command) -> Option<Vec<u8>> {
+    let result = tokio::time::timeout(COMMAND_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    result.status.success().then_some(result.stdout)
 }
 
+async fn command_bytes(program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = crate::process::managed(program);
+    command.args(args);
+    stdout(command).await
+}
+
+#[cfg(target_os = "linux")]
+async fn output<T: serde::de::DeserializeOwned>(program: &str, args: &[&str]) -> Option<T> {
+    serde_json::from_slice(&command_bytes(program, args).await?).ok()
+}
+
+#[cfg(target_os = "linux")]
 async fn lan_address() -> Option<Ipv4Addr> {
     let mut routes = output::<Vec<Route>>(
         "ip",
@@ -128,8 +143,29 @@ fn active_tailscale_ipv4(status: TailscaleStatus) -> Option<Ipv4Addr> {
 }
 
 async fn tailscale_address() -> Option<Ipv4Addr> {
-    let status = output("tailscale", &["status", "--json", "--peers=false"]).await?;
-    active_tailscale_ipv4(status)
+    #[cfg(target_os = "linux")]
+    let programs = [std::path::PathBuf::from("tailscale")];
+    #[cfg(target_os = "macos")]
+    let programs = macos::tailscale_programs(
+        std::env::var_os("HOME")
+            .as_deref()
+            .map(std::path::Path::new),
+    );
+    for program in programs {
+        let mut command = crate::process::managed(program);
+        command.args(["status", "--json", "--peers=false"]);
+        // The bundled executable must not open the GUI from a Finder launch.
+        #[cfg(target_os = "macos")]
+        command.env("TAILSCALE_BE_CLI", "1");
+        if let Some(ip) = stdout(command)
+            .await
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(active_tailscale_ipv4)
+        {
+            return Some(ip);
+        }
+    }
+    None
 }
 
 async fn websocket_accepts(client: &Client, endpoint: &Url) -> bool {

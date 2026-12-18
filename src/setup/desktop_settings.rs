@@ -44,7 +44,7 @@ fn shared_engine_payload(address: &str) -> Option<String> {
     (!local_only_host(url.host()?)).then(|| format!("soletrando:engine:v1:{url}"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn local_sharing_origin(preference: &EnginePreference) -> Option<url::Url> {
     let EnginePreference::Remote { address } = preference else {
         return None;
@@ -63,7 +63,7 @@ fn engine_sharing_code(
         Some(EnginePreference::Remote { address }) => address,
         Some(EnginePreference::Local) => return Err(LOCAL_SHARING_HELP),
         Some(EnginePreference::Cloud { .. }) => {
-            return Err("On Android, sign in to iii Cloud and choose the same computer.");
+            return Err("On your smartphone, sign in to iii Cloud and choose the same computer.");
         }
         None => return Err("Choose an engine your phone can reach to share it."),
     };
@@ -100,27 +100,23 @@ fn qr_image(code: qrcode::QrCode, max_size: f32) -> gpui::Img {
 fn engine_sharing_panel(preference: Option<&EnginePreference>) -> Div {
     let section = sharing_heading();
     match engine_sharing_code(preference) {
-        Ok(code) => {
-            section.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        div().flex_1().min_w(px(112.)).child(labeled(
-                            "Scan QR code",
-                            "Open Soletrando on Android to scan. Review the address, then check the connection.",
-                        )),
-                    )
-                    .child(qr_image(code, 168.)),
-            )
-        }
+        Ok(code) => section.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .child(div().flex_1().min_w(px(112.)).child(labeled(
+                    "Scan QR code",
+                    "Scan with your smartphone, then review the address and check the connection.",
+                )))
+                .child(qr_image(code, 168.)),
+        ),
         Err(reason) => section.child(labeled("QR unavailable", reason)),
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn network_sharing_panel(scan: &super::network_sharing::Scan) -> Div {
     let section = sharing_heading();
     let Some(results) = &scan.results else {
@@ -140,7 +136,7 @@ fn network_sharing_panel(scan: &super::network_sharing::Scan) -> Div {
         .child(
             div()
                 .text_color(rgb(theme::SECONDARY))
-                .child("Scan in Soletrando on Android using the network your phone is on."),
+                .child("Scan the QR code for the network your smartphone is connected to."),
         )
         .child(
             div()
@@ -151,7 +147,7 @@ fn network_sharing_panel(scan: &super::network_sharing::Scan) -> Div {
         )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn network_tile(address: &super::network_sharing::Address) -> Option<Div> {
     use super::network_sharing::Network;
 
@@ -499,7 +495,7 @@ impl Setup {
             );
         }
         let sharing = engine_sharing_panel(preference);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let sharing = self
             .network_sharing
             .as_ref()

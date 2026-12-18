@@ -69,6 +69,8 @@ Enter an IP address or hostname in **Address** and the iii listener port in **Po
 
 **Enable global shortcut** registers `Ctrl+Shift+Space` on X11 if the combination is available. On GNOME with portal version 1, **Change shortcut** opens the desktop settings for Soletrando. Select **Global Shortcuts** there. Place the caret in the app where you want to type. Soletrando uses keyboard events on macOS and IBus or the field's accessibility interface on Linux. It leaves the clipboard untouched.
 
+On GNOME/Wayland, users can optionally dedicate the right Ctrl key to dictation with `python3 scripts/gnome-right-ctrl.py enable`. This changes its XKB mapping to F13 throughout the desktop; left Ctrl still works normally. Restart Soletrando and approve its F13 shortcut in the desktop portal. A fresh GNOME login may be needed for newly installed XKB files. Use `python3 scripts/gnome-right-ctrl.py disable` and restart the app to restore the normal Ctrl behavior. The app uses the usual shortcut on other installations and never reads unrelated keyboard input.
+
 **General → Show indicator** controls the floating indicator. The green waveform rises with speech, settles during pauses, and disappears when capture ends. A stationary red trace briefly signals an offline engine when you try to dictate. The indicator uses a non-focusable surface on X11 and Wayland compositors with layer-shell. On GNOME Wayland it uses XWayland.
 
 Use the global shortcut in **Test field** to check text insertion. **Test** records a sample and shows the result under **Last transcription**. Turn on **Keep dictation history** in **History** to save future dictations on this computer.
