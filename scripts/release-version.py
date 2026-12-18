@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate a release version and identify the previous released git tag."""
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -47,7 +48,44 @@ def release_info(value, tags, ancestors):
     return {"version": normalized, "tag": "v" + normalized, "version_code": str(code), "previous_tag": previous}
 
 
+def apply_version(value, root=Path(".")):
+    version, code = parse_version(value)
+    normalized = ".".join(map(str, version))
+    package = r'(?m)(^name = "soletrando"\nversion = ")[^"\n]+(")'
+    changes = {
+        "Cargo.toml": [(package, normalized)],
+        "Cargo.lock": [(package, normalized)],
+        "android/app/build.gradle.kts": [
+            (r'(versionCode = providers\.gradleProperty\("soletrandoVersionCode"\)\.orNull\?\.toInt\(\) \?: )[0-9]+()', str(code)),
+            (r'(versionName = providers\.gradleProperty\("soletrandoVersion"\)\.orNull \?: ")[^"\n]+(")', normalized),
+        ],
+        "packaging/macos/Info.plist": [
+            (r'(<key>CFBundleShortVersionString</key>\s*<string>)[^<]+(</string>)', normalized),
+            (r'(<key>CFBundleVersion</key>\s*<string>)[^<]+(</string>)', normalized),
+        ],
+    }
+    updated = {}
+    for name, replacements in changes.items():
+        path = root / name
+        original = text = path.read_text()
+        for pattern, replacement in replacements:
+            text, count = re.subn(pattern, lambda match: match[1] + replacement + match[2], text)
+            if count != 1:
+                raise ValueError(f"Could not uniquely locate the version in {name}")
+        if text != original:
+            updated[path] = text
+    for path, text in updated.items():
+        path.write_text(text)
+    return normalized
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "apply":
+        try:
+            print("Applied version " + apply_version(sys.argv[2]))
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        return
     if len(sys.argv) != 2:
         raise SystemExit("Usage: release-version.py MAJOR.MINOR.PATCH")
     tags = subprocess.check_output(["git", "tag", "--list"], text=True).splitlines()

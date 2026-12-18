@@ -1,20 +1,15 @@
-name: Soletrando release
+name: Build and publish release
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       version:
-        description: 'Version to build (e.g. 0.1.0)'
         required: true
         type: string
-      prerelease:
-        description: 'Preview release (macOS ad hoc signing)'
+      dry_run:
+        required: false
         type: boolean
-        default: true
-      publish:
-        description: 'Publish to GitHub Releases (uncheck to build only)'
-        type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +26,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       version_code: ${{ steps.version.outputs.version_code }}
       previous_tag: ${{ steps.version.outputs.previous_tag }}
+      prerelease: ${{ steps.signing.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -47,6 +43,29 @@ jobs:
           fi
           python3 -B -m unittest discover -s scripts -p test_release_version.py
           python3 scripts/release-version.py "$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Choose signing policy
+        id: signing
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_BASE64 != '' }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID != '' }}
+          APP_PASSWORD: ${{ secrets.MACOS_NOTARY_APP_PASSWORD != '' }}
+          TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID != '' }}
+        run: |
+          set -euo pipefail
+          count=0
+          for configured in "$CERTIFICATE" "$PASSWORD" "$APPLE_ID" "$APP_PASSWORD" "$TEAM_ID"; do
+            if [[ "$configured" == true ]]; then count=$((count + 1)); fi
+          done
+          if [[ "$count" == 0 ]]; then
+            echo 'prerelease=true' >> "$GITHUB_OUTPUT"
+            echo 'Mac signing is not configured; this will be a preview release.' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$count" == 5 ]]; then
+            echo 'prerelease=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Mac signing is partially configured. Set all five Apple secrets or remove the incomplete configuration.' >&2
+            exit 1
+          fi
 
   linux:
     needs: prepare
@@ -59,7 +78,9 @@ jobs:
       - name: Install build prerequisites
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config dpkg-dev
+          apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config dpkg-dev python3
+      - name: Apply release version
+        run: python3 scripts/release-version.py apply "$SOLETRANDO_RELEASE_VERSION"
       - name: Test and build Linux
         run: |
           cargo test --locked --release --bin soletrando
@@ -90,13 +111,15 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.arch }}
-      PRERELEASE: ${{ inputs.prerelease }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
       - name: Set up Rust
         run: |
           rustup update stable
           rustup default stable
+      - name: Apply release version
+        run: python3 scripts/release-version.py apply "$SOLETRANDO_RELEASE_VERSION"
       - name: Test macOS
         run: cargo test --locked --release --target "$TARGET"
       - name: Sign, package and notarize when required
@@ -164,16 +187,17 @@ jobs:
       VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install SDK components
-        run: |
-          set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
-          set -o pipefail
-          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      # v4.0.4, pinned to the reviewed release commit.
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+          log-accepted-android-sdk-licenses: false
+      - name: Apply release version
+        run: python3 scripts/release-version.py apply "$VERSION"
       - name: Test and build the APK
         run: bash android/build.sh "-PsoletrandoVersion=$VERSION" "-PsoletrandoVersionCode=$VERSION_CODE" :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
       - name: Sign and verify the release APK
@@ -205,7 +229,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: ${{ inputs.publish }}
+    if: ${{ !inputs.dry_run }}
     needs: [prepare, linux, macos, smartphone]
     runs-on: ubuntu-24.04
     permissions:
@@ -215,7 +239,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
-      PRERELEASE: ${{ inputs.prerelease }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -260,4 +284,18 @@ jobs:
           if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease --latest=false); fi
           paths=()
           for asset in "${assets[@]}" SHA256SUMS; do paths+=("release-assets/$asset"); done
-          gh release create "$TAG" "${paths[@]}" --target "$GITHUB_SHA" --title "Soletrando $VERSION" --notes-file "$notes" "${flags[@]}"
+          git fetch origin main
+          if [[ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]]; then
+            echo 'main changed during the builds. Run Manual Release again to include the latest changes.' >&2
+            exit 1
+          fi
+          python3 scripts/release-version.py apply "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- Cargo.toml Cargo.lock android/app/build.gradle.kts packaging/macos/Info.plist
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): $TAG" -m 'Co-authored-by: iii harness (codex/gpt-6.2-sol) <noreply@iii.dev>'
+          fi
+          git push origin HEAD:main
+          release_sha=$(git rev-parse HEAD)
+          gh release create "$TAG" "${paths[@]}" --target "$release_sha" --title "Soletrando $VERSION" --notes-file "$notes" "${flags[@]}"

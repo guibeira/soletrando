@@ -83,9 +83,9 @@ Use the global shortcut in **Test field** to check text insertion. **Test** reco
 
 ## Publish a release
 
-Maintainers: open **Actions → Soletrando release → Run workflow** on GitHub, select `main`, and enter a new version such as `0.1.0`. Leave **Publish** checked to publish downloads, or uncheck it to validate all builds without creating a tag or release. The version must be newer than all existing `vMAJOR.MINOR.PATCH` tags. The workflow builds the selected commit, sets the version in the desktop UI, bundle, Linux package and APK, and includes the commits since the previous release in the release notes. All platform jobs must succeed before publication.
+Maintainers: open [Manual Release](https://github.com/guibeira/soletrando/actions/workflows/manual-release.yml) → **Run workflow**, select `main`, and enter a new version such as `0.1.0`. Leave **Dry run** unchecked to publish the release, or check it to build all installers without committing, tagging or publishing. The version must be newer than all existing `vMAJOR.MINOR.PATCH` tags. After all platform jobs succeed, the workflow synchronizes and commits the app versions, creates the tag, and publishes the downloads with the commits since the previous release. If `main` changed during the build, run again to include the latest changes.
 
-Keep **Prerelease** enabled until Apple production signing is configured. Preview releases contain an ad hoc Mac build; stable releases require Developer ID and notarization. Mobile builds always require the same persistent signing key. Repository Actions Secrets:
+Without Apple production signing secrets, the workflow automatically publishes a preview release with ad hoc Mac signing. With all five Apple secrets configured, it signs and notarizes the Mac builds for a stable release. An incomplete signing configuration blocks the release. Mobile builds always require the same persistent signing key. Repository Actions Secrets:
 
 - `SOLETRANDO_MOBILE_KEYSTORE_BASE64` — Base64 of the private PKCS#12 signing key, alias `soletrando`.
 - `SOLETRANDO_MOBILE_KEYSTORE_PASSWORD` — Its password. Keep a secure backup of the key and password outside Git to preserve update compatibility.
