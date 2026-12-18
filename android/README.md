@@ -1,6 +1,6 @@
 # Soletrando for smartphones
 
-The smartphone app follows the mobile boards in Soletrando's [OpenPencil design](../design/soletrando.fig). The floating mic appears next to an active text field on supported smartphones (API level 33 or newer) and keeps the normal keyboard available.
+The smartphone app follows the mobile boards in Soletrando's [OpenPencil design](https://github.com/guibeira/soletrando/blob/main/design/soletrando.fig). The floating mic appears next to an active text field on supported smartphones (API level 33 or newer) and keeps the normal keyboard available.
 
 ## Download the app
 

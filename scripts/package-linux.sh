@@ -19,6 +19,16 @@ mkdir -p "$output"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+install_docs() {
+    local destination=$1
+    install -d "$destination/assets" "$destination/docs/images" "$destination/android"
+    install -m 644 README.md "$destination/README.md"
+    install -m 644 assets/soletrando-1024.png "$destination/assets/"
+    install -m 644 docs/*.md "$destination/docs/"
+    install -m 644 docs/images/*.webp "$destination/docs/images/"
+    install -m 644 android/README.md "$destination/android/README.md"
+}
+
 package="$work/deb"
 install -d "$package/DEBIAN" "$package/usr/bin" \
     "$package/usr/share/applications" "$package/usr/share/icons/hicolor/scalable/apps" \
@@ -26,7 +36,7 @@ install -d "$package/DEBIAN" "$package/usr/bin" \
 install -m 755 "$binary" "$package/usr/bin/soletrando"
 install -m 644 assets/soletrando.svg "$package/usr/share/icons/hicolor/scalable/apps/dev.soletrando.desktop.svg"
 install -m 644 scripts/gnome-right-ctrl.py "$package/usr/share/soletrando/gnome-right-ctrl.py"
-install -m 644 README.md "$package/usr/share/doc/soletrando/README.md"
+install_docs "$package/usr/share/doc/soletrando"
 
 cat > "$package/DEBIAN/control" <<CONTROL
 Package: soletrando
@@ -57,7 +67,8 @@ dpkg-deb --build --root-owner-group "$package" "$deb"
 bundle="$work/Soletrando"
 mkdir "$bundle"
 install -m 755 "$binary" "$bundle/soletrando"
-install -m 644 assets/soletrando.svg scripts/gnome-right-ctrl.py README.md "$bundle/"
+install -m 644 assets/soletrando.svg scripts/gnome-right-ctrl.py "$bundle/"
+install_docs "$bundle"
 cat > "$bundle/INSTALL.txt" <<'INSTALL'
 Linux x86-64, glibc 2.36 or newer.
 

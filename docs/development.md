@@ -49,6 +49,6 @@ cargo test --locked portal_accepts_soletrando_application_id -- --ignored
 
 ## Design and screenshots
 
-The editable OpenPencil document is [`design/soletrando.fig`](../design/soletrando.fig). The README images combine captures of the packaged desktop app using an isolated profile and a labeled design preview with illustrative addresses. Do not include account details, recordings, private network addresses, or credentials in screenshots.
+The editable OpenPencil document is [`design/soletrando.fig`](https://github.com/guibeira/soletrando/blob/main/design/soletrando.fig). The README images combine captures of the packaged desktop app using an isolated profile and a labeled design preview with illustrative addresses. Do not include account details, recordings, private network addresses, or credentials in screenshots.
 
 Report bugs via [GitHub Issues](https://github.com/guibeira/soletrando/issues).

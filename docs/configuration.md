@@ -26,7 +26,7 @@ Scan with the smartphone camera if it offers to open Soletrando, or use **Scan Q
 
 ### Shortcuts
 
-- macOS: **Shortcut → Change shortcut** captures a letter, function key, modifier, or combination. **Right Option** is the default on a fresh Mac setup. With a modifier alone, hold-to-talk starts after a brief hold and toggle mode responds to a tap. Press Escape to cancel. Left and right modifiers are distinct.
+- macOS: **Shortcut → Change shortcut** captures a letter, function key, modifier, or combination. **Right Option** is the default on a fresh Mac setup. With a modifier alone, hold-to-talk starts after a brief hold and toggle mode responds to a tap. Press Escape to cancel. Left and right modifiers are distinct when used alone; combinations with another key do not distinguish modifier sides.
 - Linux: **Enable global shortcut** uses `Ctrl+Shift+Space` on X11 if available. On GNOME with portal version 1, **Change shortcut** opens the system application's **Global Shortcuts** settings. Other Wayland compositors depend on their portal support.
 - Optional GNOME/Wayland Right Ctrl: run `python3 scripts/gnome-right-ctrl.py enable` from the repository (or use `/usr/share/soletrando/gnome-right-ctrl.py` for a DEB install). This maps the physical right Ctrl key to F13 throughout the desktop; left Ctrl is unchanged. Restart Soletrando and approve the F13 shortcut. A new GNOME login may be needed. Run the same script with `disable` and restart to restore the original behavior. This is opt-in and not a global keyboard reader.
 
