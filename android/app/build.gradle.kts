@@ -11,7 +11,7 @@ android {
         minSdk = 33
         targetSdk = 35
         versionCode = providers.gradleProperty("soletrandoVersionCode").orNull?.toInt() ?: 1
-        versionName = providers.gradleProperty("soletrandoVersion").orNull ?: "0.1.0"
+        versionName = providers.gradleProperty("soletrandoVersion").orNull ?: "0.0.1"
     }
 
     compileOptions {
