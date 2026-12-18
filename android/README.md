@@ -30,7 +30,7 @@ During the voice test, speak a short sentence in your language. Voice downloads 
 
 If the selected team has no computers, tap **Create a computer** to open its setup page in the browser. When the computer is running, return to Soletrando and tap **Refresh**.
 
-The current engine stays selected until you confirm the new connection. The QR pairing board still requires a desktop pairing flow.
+To share a reachable engine, open **Settings → General → Share engine** on Linux or macOS. On Android, open the QR using your phone camera if it offers to open Soletrando, or choose **Scan QR code** inside the app. Review the address and port, then tap **Check connection**. In-app scanning uses Google Play services; manual entry remains available. Opening the link or scanning alone does not connect, grant access, or change your saved engine. Local-only engines and Cloud credentials are not shared.
 
 Run the Android connection and installation tests with `bash android/build.sh :app:testDebugUnitTest`. The tests simulate Cloud and engine replies without modifying a real computer.
 

@@ -69,6 +69,7 @@ public final class MainActivity extends Activity {
     private int checkGeneration;
     private String addressDraft;
     private String portDraft;
+    private String handledEngineLink;
     private String connectionError = "";
     private String practiceDraft = "";
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -104,6 +105,14 @@ public final class MainActivity extends Activity {
             portDraft = saved.getString("port", portDraft);
             practiceDraft = saved.getString("practice", "");
             detectedLanguage = saved.getString("detected_language");
+            handledEngineLink = saved.getString("handled_engine_link");
+        }
+        Intent initialIntent = getIntent();
+        String initialLink = initialIntent == null ? null : initialIntent.getDataString();
+        if (initialLink != null && !initialLink.equals(handledEngineLink)
+                && (initialIntent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+                && fillEngineFromLink(initialIntent)) {
+            page = Page.CONNECT;
         }
         micPreviouslyGranted = microphoneGranted();
         servicePreviouslyEnabled = Preferences.serviceEnabled(this);
@@ -114,6 +123,14 @@ public final class MainActivity extends Activity {
         render();
         if (page == Page.CLOUD_SETUP && retained == null) cloudSetup.open();
         if (page == Page.DICTATE || page == Page.MODEL) verifySavedEngine();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (fillEngineFromLink(intent)) {
+            setIntent(intent);
+            show(Page.CONNECT);
+        }
     }
 
     @Override protected void onResume() {
@@ -136,6 +153,7 @@ public final class MainActivity extends Activity {
         out.putString("page", page.name());
         out.putString("address", addressDraft);
         out.putString("port", portDraft);
+        out.putString("handled_engine_link", handledEngineLink);
         out.putString("practice", practiceDraft);
         out.putString("detected_language", detectedLanguage);
     }
@@ -384,10 +402,50 @@ public final class MainActivity extends Activity {
         new CloudSetupView(this, body).choose(() -> {
             resetEngineDraft();
             show(Page.CONNECT);
-        }, () -> {
+        }, this::scanEngine, () -> {
             show(Page.CLOUD_SETUP);
             cloudSetup.open();
         }, preferences.endpoint() == null ? null : this::returnFromEngineChoice);
+    }
+
+    private void scanEngine() {
+        var options = new com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE).build();
+        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this, options).startScan()
+                .addOnSuccessListener(code -> {
+                    if (isFinishing() || isDestroyed() || page != Page.WELCOME) return;
+                    if (fillEngineFromQr(code.getRawValue())) show(Page.CONNECT);
+                }).addOnFailureListener(error -> scanNotice("Scanner unavailable. Use Address and port instead."));
+    }
+
+    private boolean fillEngineFromLink(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
+                || !"soletrando".equals(intent.getScheme())) return false;
+        if (capture != null || detecting || transcribing) {
+            scanNotice("Finish your recording before opening an engine link.");
+            return false;
+        }
+        String value = intent.getDataString();
+        if (!fillEngineFromQr(value)) return false;
+        handledEngineLink = value;
+        return true;
+    }
+
+    private boolean fillEngineFromQr(String value) {
+        try {
+            EngineClient.Endpoint endpoint = EngineClient.Endpoint.fromQr(value);
+            addressDraft = endpoint.address();
+            portDraft = Integer.toString(endpoint.port());
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            scanNotice("This is not a valid Soletrando engine QR code.");
+            return false;
+        }
+    }
+
+    private void scanNotice(String message) {
+        if (!isFinishing() && !isDestroyed()) android.widget.Toast.makeText(this, message,
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     private void returnFromEngineChoice() {

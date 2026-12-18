@@ -2,6 +2,8 @@ mod cloud_flow;
 mod cloud_screens;
 mod desktop_settings;
 mod flow;
+#[cfg(target_os = "linux")]
+mod network_sharing;
 mod overlay;
 #[cfg(target_os = "macos")]
 mod permissions;
@@ -153,6 +155,10 @@ pub(crate) struct Setup {
     dictating: bool,
     preferences: Option<Preferences>,
     settings_section: SettingsSection,
+    #[cfg(target_os = "linux")]
+    network_sharing: Option<network_sharing::Scan>,
+    #[cfg(target_os = "linux")]
+    network_sharing_task: Option<Task<()>>,
     cloud: cloud_flow::CloudFlow,
     shortcut_test: Entity<InputState>,
     connecting: bool,
@@ -264,6 +270,10 @@ impl Setup {
             dictating: false,
             preferences,
             settings_section: SettingsSection::Shortcut,
+            #[cfg(target_os = "linux")]
+            network_sharing: None,
+            #[cfg(target_os = "linux")]
+            network_sharing_task: None,
             cloud: cloud_flow::CloudFlow::default(),
             shortcut_test,
             connecting: false,
@@ -271,6 +281,39 @@ impl Setup {
             history,
             history_search,
             confirm_clear_history: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sync_network_sharing(&mut self, cx: &mut Context<Self>) {
+        let origin = if matches!(self.page, Page::Settings)
+            && self.settings_section == SettingsSection::General
+        {
+            self.preferences
+                .as_ref()
+                .and_then(|saved| desktop_settings::local_sharing_origin(&saved.engine))
+        } else {
+            None
+        };
+        if self.network_sharing.as_ref().map(|scan| &scan.origin) == origin.as_ref() {
+            return;
+        }
+        self.network_sharing_task = None;
+        self.network_sharing = origin.clone().map(|origin| network_sharing::Scan {
+            origin,
+            results: None,
+        });
+        if let Some(origin) = origin {
+            let job = self.runtime.spawn(network_sharing::discover(origin));
+            self.network_sharing_task = Some(cx.spawn(async move |view, cx| {
+                let results = job.await.unwrap_or_default();
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(scan) = &mut this.network_sharing {
+                        scan.results = Some(results);
+                        cx.notify();
+                    }
+                });
+            }));
         }
     }
 
@@ -437,6 +480,8 @@ impl Render for Setup {
         let stack_choices = viewport.width < px(760.0);
         let engine_page = matches!(self.page, Page::Engine);
         let settings = matches!(self.page, Page::Settings);
+        #[cfg(target_os = "linux")]
+        self.sync_network_sharing(cx);
 
         div()
             .id("setup")
@@ -463,7 +508,8 @@ impl Render for Setup {
             .text_size(px(theme::BODY))
             .line_height(px(22.0))
             .child(if settings {
-                self.desktop_settings(cx).into_any_element()
+                self.desktop_settings(viewport.width >= px(920.), cx)
+                    .into_any_element()
             } else {
                 let screen = self.screen(stack_choices, cx);
                 div()

@@ -26,10 +26,12 @@ final class CloudSetupView {
         this.body = body;
     }
 
-    void choose(Runnable direct, Runnable cloud, Runnable back) {
+    void choose(Runnable direct, Runnable scan, Runnable cloud, Runnable back) {
         heading("ENGINE SETUP", "Choose your engine", "Choose where Soletrando sends your audio for transcription.");
         add(body, row(ENGINE, "Address and port", "Connect to an engine on your own computer.",
                 null, Ui.MUTED, 96, direct), 26);
+        add(body, row(ENGINE, "Scan QR code", "Use the engine address shown on your desktop.",
+                null, Ui.MUTED, 96, scan), 16);
         add(body, row(CLOUD, "iii Cloud", "Sign in and choose a cloud computer.",
                 null, Ui.MUTED, 96, cloud), 16);
         stretch();

@@ -43,6 +43,20 @@ final class EngineClient {
 
         @Override public String toString() { return isCloud() ? "iii Cloud engine" : "Manual engine"; }
 
+        static Endpoint fromQr(String contents) {
+            String prefix = "soletrando:engine:v1:";
+            if (contents == null || contents.length() > 2048 || !contents.startsWith(prefix)) {
+                throw new IllegalArgumentException("Not a Soletrando engine code.");
+            }
+            java.net.URI uri = java.net.URI.create(contents.substring(prefix.length()));
+            boolean secure = "wss".equals(uri.getScheme());
+            if ((!secure && !"ws".equals(uri.getScheme())) || uri.getHost() == null
+                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || !"/".equals(uri.getRawPath())) throw new IllegalArgumentException("Invalid engine code.");
+            int port = uri.getPort() == -1 ? (secure ? 443 : 80) : uri.getPort();
+            return parse(uri.getScheme() + "://" + uri.getHost(), Integer.toString(port));
+        }
+
         static Endpoint parse(String enteredAddress, String enteredPort) {
             String address = enteredAddress.strip();
             boolean secure = address.startsWith("wss://");

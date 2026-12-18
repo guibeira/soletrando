@@ -6,6 +6,193 @@ use super::{Page, Setup};
 use crate::settings::{EnginePreference, Preferences, ShortcutMode, default_recording_limit};
 use crate::ui::{Button, ButtonStyle, Field, Progress, panel, theme};
 
+fn local_only_host(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+        url::Host::Ipv6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+    }
+}
+
+fn sharing_endpoint(address: &str) -> Option<url::Url> {
+    let url = url::Url::parse(address).ok()?;
+    if !matches!(url.scheme(), "ws" | "wss")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || url.port_or_known_default()? == 0
+        || !url.has_host()
+    {
+        return None;
+    }
+    Some(url)
+}
+
+fn shared_engine_payload(address: &str) -> Option<String> {
+    let url = sharing_endpoint(address)?;
+    (!local_only_host(url.host()?)).then(|| format!("soletrando:engine:v1:{url}"))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn local_sharing_origin(preference: &EnginePreference) -> Option<url::Url> {
+    let EnginePreference::Remote { address } = preference else {
+        return None;
+    };
+    let url = sharing_endpoint(address)?;
+    local_only_host(url.host()?).then_some(url)
+}
+
+const LOCAL_SHARING_HELP: &str =
+    "This address works only on this computer. Choose an engine your phone can reach to share it.";
+
+fn engine_sharing_code(
+    preference: Option<&EnginePreference>,
+) -> Result<qrcode::QrCode, &'static str> {
+    let address = match preference {
+        Some(EnginePreference::Remote { address }) => address,
+        Some(EnginePreference::Local) => return Err(LOCAL_SHARING_HELP),
+        Some(EnginePreference::Cloud { .. }) => {
+            return Err("On Android, sign in to iii Cloud and choose the same computer.");
+        }
+        None => return Err("Choose an engine your phone can reach to share it."),
+    };
+    let payload = shared_engine_payload(address).ok_or_else(|| {
+        if url::Url::parse(address).is_ok_and(|url| url.host().is_some_and(local_only_host)) {
+            LOCAL_SHARING_HELP
+        } else {
+            "This address cannot be shared by QR. Choose an engine your phone can reach."
+        }
+    })?;
+    qrcode::QrCode::new(payload.as_bytes()).map_err(|_| "This address is too long to share by QR.")
+}
+
+fn sharing_heading() -> Div {
+    div().min_w_0().flex().flex_col().gap(px(12.)).child(
+        div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Share engine"),
+    )
+}
+
+fn qr_image(code: qrcode::QrCode, max_size: f32) -> gpui::Img {
+    let size = ((code.width() + 8) as f32 * 4.).min(max_size);
+    let svg = code
+        .render::<qrcode::render::svg::Color>()
+        .module_dimensions(4, 4)
+        .build();
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Svg, svg.into_bytes());
+    gpui::img(std::sync::Arc::new(image))
+        .size(px(size))
+        .flex_shrink_0()
+}
+
+fn engine_sharing_panel(preference: Option<&EnginePreference>) -> Div {
+    let section = sharing_heading();
+    match engine_sharing_code(preference) {
+        Ok(code) => {
+            section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div().flex_1().min_w(px(112.)).child(labeled(
+                            "Scan QR code",
+                            "Open Soletrando on Android to scan. Review the address, then check the connection.",
+                        )),
+                    )
+                    .child(qr_image(code, 168.)),
+            )
+        }
+        Err(reason) => section.child(labeled("QR unavailable", reason)),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn network_sharing_panel(scan: &super::network_sharing::Scan) -> Div {
+    let section = sharing_heading();
+    let Some(results) = &scan.results else {
+        return section.child(
+            div()
+                .text_color(rgb(theme::SECONDARY))
+                .child("Checking local network and Tailscale…"),
+        );
+    };
+    if results.is_empty() {
+        return section.child(labeled(
+            "QR unavailable",
+            "The engine did not respond on a local network or Tailscale address. You can still use it on this computer.",
+        ));
+    }
+    section
+        .child(
+            div()
+                .text_color(rgb(theme::SECONDARY))
+                .child("Scan in Soletrando on Android using the network your phone is on."),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(results.iter().filter_map(network_tile)),
+        )
+}
+
+#[cfg(target_os = "linux")]
+fn network_tile(address: &super::network_sharing::Address) -> Option<Div> {
+    use super::network_sharing::Network;
+
+    let (name, hint) = match address.network {
+        Network::Lan => ("Local network", "Same network required"),
+        Network::Tailscale => ("Tailscale", "Tailscale access required"),
+    };
+    let host = address.endpoint.host_str()?;
+    let port = address.endpoint.port_or_known_default()?;
+    let payload = shared_engine_payload(address.endpoint.as_str())?;
+    let code = qrcode::QrCode::new(payload.as_bytes()).ok()?;
+    Some(
+        div()
+            .w(px(146.))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .p(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::RAISED))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(
+                div()
+                    .text_size(px(theme::SMALL))
+                    .text_color(rgb(theme::SECONDARY))
+                    .child(format!("{host}:{port}")),
+            )
+            .child(qr_image(code, 123.))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme::SECONDARY))
+                    .child(hint),
+            ),
+    )
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum SettingsSection {
     General,
@@ -54,10 +241,10 @@ impl SettingsSection {
 }
 
 impl Setup {
-    pub(super) fn desktop_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn desktop_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let section = self.settings_section;
         let body = match section {
-            SettingsSection::General => self.general_settings(cx),
+            SettingsSection::General => self.general_settings(wide, cx),
             SettingsSection::Shortcut => self.shortcut_settings(cx),
             SettingsSection::Microphone => self.microphone_settings(cx),
             SettingsSection::Transcription => self.transcription_settings(cx),
@@ -267,14 +454,19 @@ impl Setup {
             )
     }
 
-    fn general_settings(&self, cx: &mut Context<Self>) -> Div {
-        let target = match self.preferences.as_ref().map(|saved| &saved.engine) {
+    fn general_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+        let preference = self.preferences.as_ref().map(|saved| &saved.engine);
+        let target = match preference {
             Some(EnginePreference::Local) => "This computer",
             Some(EnginePreference::Remote { address }) => address,
             Some(EnginePreference::Cloud { name, .. }) => name,
             None => "No saved engine",
         };
-        let mut engine = panel()
+        let mut engine = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(theme::GAP * 2.))
             .child(labeled("Speech engine", target.to_owned()))
             .children(
                 self.connection_error
@@ -302,10 +494,28 @@ impl Setup {
                                 this.open(Page::Engine, window, cx)
                             })),
                     ]
-                    .map(|button| div().w(px(210.)).child(button)),
+                    .map(|button| div().w(px(144.)).child(button)),
                 ),
             );
         }
+        let sharing = engine_sharing_panel(preference);
+        #[cfg(target_os = "linux")]
+        let sharing = self
+            .network_sharing
+            .as_ref()
+            .map_or(sharing, network_sharing_panel);
+        let sharing = sharing
+            .border_color(rgb(theme::BORDER))
+            .when(wide, |section| {
+                section.flex_1().border_l_1().pl(px(theme::INSET))
+            })
+            .when(!wide, |section| {
+                section.border_t_1().pt(px(theme::GAP * 2.))
+            });
+        let engine = panel()
+            .when(wide, |card| card.flex_row())
+            .child(engine.when(wide, |section| section.flex_1()))
+            .child(sharing);
         stack().child(engine).child(self.autostart_panel(cx)).child(
             panel()
                 .child(labeled(
@@ -817,5 +1027,54 @@ impl Setup {
             self.close_overlay(cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod qr_tests {
+    use super::{EnginePreference, LOCAL_SHARING_HELP, engine_sharing_code, shared_engine_payload};
+
+    #[test]
+    fn general_shows_local_help_instead_of_a_code() {
+        for engine in [
+            EnginePreference::Local,
+            EnginePreference::Remote {
+                address: "ws://localhost:49190/".into(),
+            },
+        ] {
+            assert_eq!(
+                engine_sharing_code(Some(&engine)).err(),
+                Some(LOCAL_SHARING_HELP)
+            );
+        }
+        let remote = EnginePreference::Remote {
+            address: "wss://voice.example/".into(),
+        };
+        assert!(engine_sharing_code(Some(&remote)).is_ok());
+    }
+
+    #[test]
+    fn shares_only_plain_remote_endpoints() {
+        assert_eq!(
+            shared_engine_payload("ws://192.168.1.5:49134/").as_deref(),
+            Some("soletrando:engine:v1:ws://192.168.1.5:49134/")
+        );
+        assert_eq!(
+            shared_engine_payload("wss://voice.example:443/").as_deref(),
+            Some("soletrando:engine:v1:wss://voice.example/")
+        );
+        for endpoint in [
+            "ws://127.0.0.1:49134/",
+            "ws://localhost./",
+            "ws://[::1]/",
+            "ws://[::ffff:127.0.0.1]/",
+            "ws://0.0.0.0/",
+            "ws://voice.example:0/",
+            "ws://user:secret@voice.example/",
+            "ws://voice.example/?token=abc",
+            "ws://voice.example/path",
+        ] {
+            assert_eq!(shared_engine_payload(endpoint), None, "{endpoint}");
+        }
     }
 }
